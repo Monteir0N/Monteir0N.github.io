@@ -1,10 +1,14 @@
 <!DOCTYPE html>
 <html lang="pt"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Jogos com equipas portuguesas</title>
+<title>Jogos.PT</title>
+<link rel="icon" href="JogosPT.png">
 <style>
 body{font-family:system-ui,sans-serif;max-width:760px;margin:2rem auto;padding:0 1rem;background:#111;color:#eee}
-h1{margin-bottom:.4rem}
+h1{margin:0}
+h1 .pt{color:#e5242b}
+.top{display:flex;align-items:center;gap:.75rem;margin-bottom:.7rem}
+.top img{width:60px;height:60px;border-radius:14px;flex:none}
 .tabs{display:flex;gap:.5rem;margin:1rem 0 .6rem;flex-wrap:wrap;align-items:center}
 button.liveall{background:#a33;color:#fff;border:0;padding:.5rem 1rem;border-radius:6px;cursor:pointer;font-size:1rem;margin-left:auto}
 button.liveall:disabled{opacity:.5;cursor:default}
@@ -60,16 +64,15 @@ button.tab.on{background:#2a2a2a;color:#fff;border-color:#666}
 .mp a.ch.intl{padding:2px 8px;border-radius:10px;font-size:.85rem;background:#1f2f45;color:#9cf;text-decoration:none}
 .mp a.ch.intl:hover{outline:1px solid #9cf}
 .c .ch.none{background:#2a2a2a;color:#888}
-.foot{font-size:.8rem;color:#777;margin-top:2rem}
+.foot{font-size:.78rem;line-height:1.45;color:#777;margin-top:2rem;padding-top:.8rem;border-top:1px solid #222}
 </style></head><body>
-<h1>Jogos com equipas portuguesas</h1>
+<div class="top"><img src="JogosPT.png" alt="" onerror="this.remove()"><h1>Jogos.<span class="pt">PT</span></h1></div>
 <div class="tabs"><button class="tab on" id="tab-today">Hoje</button><button class="tab" id="tab-tomorrow">Amanhã</button><button class="liveall" id="liveall" disabled>▶ Abrir todos em direto</button></div>
 <div id="livenote"></div>
 <div id="note"></div>
 <div id="warn"></div>
 <div id="out">A carregar…</div>
-<div class="foot">Fonte: Dia de Jogo (diadejogo.pt/onde-da-a-bola). Horas de Lisboa. Só aparecem jogos com canal confirmado (os que ainda não têm canal marcado ficam escondidos).
-Resultados: LiveScores (livescores.com). Abre com <code>?debug=1</code> para ver o que foi lido das páginas.</div>
+<div class="foot"><b>Aviso:</b> esta aplicação é um <i>web scraper</i>: recolhe automaticamente informação de páginas públicas de terceiros. O programador não se responsabiliza pela informação apresentada (horários, canais, resultados) e não fornece, aloja nem distribui qualquer stream.</div>
 
 <div id="pv" hidden>
   <div id="pvbar"><span id="pvt"></span><button id="pvx" type="button">Expandir</button><button id="pvc" type="button">Fechar</button></div>

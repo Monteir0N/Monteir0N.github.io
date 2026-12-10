@@ -324,7 +324,14 @@ const hideHdr = (ms = 800) => { clearTimeout(hideT); hideT = setTimeout(() => hd
 document.addEventListener("mousemove", e => { if (e.clientY <= 40) showHdr(); else if (!hdr.matches(":hover")) hideHdr(); });
 hdr.addEventListener("mouseenter", showHdr);
 hdr.addEventListener("mouseleave", () => hideHdr(400));
-$("tab").addEventListener("click", () => { if (hdr.classList.contains("show")) hdr.classList.remove("show"); else { showHdr(); hideHdr(5000); } });
+// No telemóvel, um toque gera um "mousemove" falso perto do topo (que já abre o menu) antes do "click": por isso o estado é lido
+// no início do toque, senão o click via o menu aberto e fechava-o logo a seguir.
+let tabWasOpen = false;
+$("tab").addEventListener("pointerdown", () => { tabWasOpen = hdr.classList.contains("show"); });
+$("tab").addEventListener("click", () => {
+  if (tabWasOpen) { hdr.classList.remove("show"); tabWasOpen = false; }
+  else { showHdr(); hideHdr(8000); }
+});
 const fsBtn = $("fsbtn");
 function togglePageFullscreen() { if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen?.().catch(() => {}); }
 if (!document.fullscreenEnabled) fsBtn.style.display = "none";
