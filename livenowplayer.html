@@ -1,0 +1,370 @@
+<!DOCTYPE html>
+<html lang="pt"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Live now player</title>
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;background:#000;color:#eee;font-family:system-ui,sans-serif}
+header{position:fixed;top:0;left:0;right:0;z-index:5;display:flex;gap:.8rem;align-items:center;padding:.5rem .8rem;background:rgba(17,17,17,.96);border-bottom:1px solid #222;font-size:.9rem;transform:translateY(-100%);transition:transform .2s;flex-wrap:wrap}
+header.show{transform:none}
+#tab{position:fixed;top:0;left:50%;transform:translateX(-50%);z-index:4;background:#222;color:#999;border-radius:0 0 8px 8px;padding:0 .9rem;font-size:.7rem;line-height:1.1rem;opacity:.45;cursor:pointer;user-select:none}
+#tab:hover{opacity:1}
+header h1{font-size:1rem;margin:0;flex:1;white-space:nowrap}
+header h1 small{color:#888;font-weight:400;margin-left:.5rem}
+header a{color:#9bd;text-decoration:none;padding:.2rem .6rem;border-radius:6px;background:#1b1b1b}
+header a.on{background:#2a4a7a;color:#fff}
+#grid{display:grid;gap:4px;padding:4px;grid-template-columns:1fr 1fr;height:100vh;height:100dvh;overflow:hidden}   /* a grelha ocupa exatamente a janela: sem scroll */
+#grid.n1,#grid.n2{grid-template-rows:minmax(0,1fr)}
+#grid.n3,#grid.n4{grid-template-rows:minmax(0,1fr) minmax(0,1fr)}
+#grid.n2{grid-template-columns:1fr 1fr}
+#grid.n1{grid-template-columns:1fr}
+#grid.n3 .tile:nth-child(3){grid-column:1 / -1;width:calc(50% - 2px);justify-self:center}   /* 3 players: 2 em cima, o 3.º centrado por baixo */
+@media (max-width:700px){#grid.n2,#grid.n3,#grid.n4{grid-template-columns:1fr}#grid.n3 .tile:nth-child(3){width:auto}#grid{height:auto;overflow:visible;grid-template-rows:none!important}.tile{aspect-ratio:16/9}}   /* telemóvel em pé: um por baixo do outro, 16:9, com scroll */
+.tile{position:relative;background:#0b0b0b;min-height:0;min-width:0;overflow:hidden;border-radius:4px;cursor:pointer}
+.tile video{width:100%;height:100%;object-fit:contain;background:#000;display:block}
+.tile .empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#777;font-size:1rem;pointer-events:none;text-align:center;padding:1rem}
+.tile.has .empty{display:none}
+.tile.loading::after{content:"";position:absolute;left:50%;top:50%;width:34px;height:34px;margin:-17px 0 0 -17px;border:3px solid #444;border-top-color:#9bd;border-radius:50%;animation:sp .9s linear infinite;pointer-events:none}
+@keyframes sp{to{transform:rotate(360deg)}}
+.tile .status{position:absolute;top:6px;left:8px;right:8px;font-size:.75rem;text-shadow:0 0 4px #000;pointer-events:none}
+.status.ok{color:#9f9}.status.err{color:#f99}.status.info{color:#bbb}
+.tb{position:absolute;left:0;right:0;bottom:0;display:none;gap:.3rem;align-items:center;padding:.3rem .5rem;background:linear-gradient(transparent,rgba(0,0,0,.85));cursor:default}
+.tile.has .tb{display:flex}
+.tb .nm{flex:1;font-size:.85rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tb .nm small{color:#aaa;margin-left:.4rem}
+.tb button{background:#2a2a2a;color:#fff;border:0;border-radius:5px;padding:.25rem .5rem;cursor:pointer;font-size:.8rem}
+.tb button.src.on{background:#2d5a3d;outline:1px solid #9f9}
+.tb button.src.bad{background:#3a2222;color:#c88;text-decoration:line-through}
+#pk{position:fixed;inset:0;background:rgba(0,0,0,.8);display:none;align-items:center;justify-content:center;z-index:10}
+#pk.on{display:flex}
+#pk .box{background:#161616;border-radius:8px;width:min(520px,94vw);max-height:84vh;display:flex;flex-direction:column;padding:.8rem;gap:.6rem}
+#pk h2{margin:0;font-size:1rem;display:flex;gap:.6rem;align-items:center}
+#pk h2 button{background:#2a2a2a;color:#9bd;border:0;border-radius:5px;padding:.2rem .6rem;cursor:pointer}
+#list{overflow:auto;display:flex;flex-direction:column;gap:3px}
+#list button{display:flex;justify-content:space-between;align-items:center;gap:1rem;text-align:left;background:#1d1d1d;color:#eee;border:0;padding:.55rem .7rem;border-radius:5px;cursor:pointer;font-size:.95rem}
+#list button:hover{background:#2a4a7a}
+#list button.cur{outline:1px solid #9f9}
+#list small{color:#888;white-space:nowrap}
+#list .g b{display:block;font-weight:600}
+#list .g small{display:block;white-space:normal}
+#list p{color:#888;margin:.5rem}
+#toast{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:12;background:#1b2b3f;color:#dfe;border:1px solid #2a4a7a;border-radius:8px;padding:.5rem .9rem;font-size:.9rem;display:none;max-width:92vw;text-align:center}
+#toast.on{display:block}
+#fatal{padding:5rem 1rem;text-align:center;color:#f99;display:none}
+#fatal a{color:#9bd}
+</style></head><body>
+<header>
+  <h1>Live now player<small id="cnt"></small></h1>
+  <span id="sizes" style="display:contents"></span>
+  <a href="jogos-portugueses.html" id="backlink">⚽ Jogos</a>
+  <a href="#" id="fsbtn">⛶ Ecrã inteiro</a>
+</header>
+<div id="tab">▾ menu</div>
+<div id="fatal"></div>
+<div id="grid"></div>
+
+<div id="pk">
+  <div class="box">
+    <h2><button id="pkback" style="display:none">← Jogos</button><span id="pkt">Escolher jogo</span></h2>
+    <div id="list"></div>
+  </div>
+</div>
+<div id="toast"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/hls.js@1"></script>
+<script>
+const WORKER = "https://vavoo-m3u.monteiro-n.workers.dev";
+// Imagem mostrada no player enquanto o vídeo não arranca. Deixa "" para ficar o fundo escuro com um círculo a rodar,
+// ou põe aqui o caminho/endereço de uma imagem tua (ex.: "carregar.png", ficheiro na mesma pasta).
+const LOADING_IMAGE = "";
+const POSTER = LOADING_IMAGE || "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";   // sem imagem, um pixel transparente (tira o ícone cinzento de "play" do Android)
+const COUNTRY_CODES = new Set(["pt","es","fr","frs","gb","de","it","nl","pl","ro","bg","hr","al","bal","ru","tr","ar"]);
+const DEFAULT_COUNTRY = "pt";
+const SOURCE_TIMEOUT_MS = 15000;
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+
+/* ---------- dados recebidos da página jogos-portugueses (no #d=, comprimidos) ---------- */
+// formato: {v:1, n:<jogos em direto>, g:[[casa, fora, "HH:MM", competição, [[spec, rótulo], ...]], ...]}
+// "z"+base64url = deflate-raw; "p"+base64url = JSON simples (quando o browser não comprime)
+const b64uToBytes = t => { const b = atob(t.replace(/-/g, "+").replace(/_/g, "/")); const u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u; };
+async function decodePayload(str) {
+  const kind = str[0], bytes = b64uToBytes(str.slice(1));
+  let out = bytes;
+  if (kind === "z") {
+    if (typeof DecompressionStream === "undefined") throw new Error("este browser não consegue descomprimir o endereço");
+    out = new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).arrayBuffer());
+  } else if (kind !== "p") throw new Error("formato desconhecido");
+  const d = JSON.parse(new TextDecoder().decode(out));
+  if (!d || !Array.isArray(d.g)) throw new Error("dados inválidos");
+  return {n: d.n || d.g.length, first: d.f || null, games: d.g.map(([home, away, time, comp, ch]) => ({home, away, time, comp, ch: (ch || []).map(([spec, label]) => ({spec, label}))}))};
+}
+
+/* ---------- playlists (mesma lógica do multiple-streams) ---------- */
+const NOISE = new Set(["hd","fhd","uhd","sd","4k","pt","portugal","raw","backup","hevc","h265","1080p","720p"]);
+const norm = s => String(s).toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "")
+  .replace(/\(\s*\d+\s*\)/g, " ").replace(/\+/g, " plus ")
+  .replace(/[^a-z0-9]+/g, " ").trim().split(" ").filter(w => w && !NOISE.has(w)).join("");
+const cleanName = n => n.replace(/\(\s*\d+\s*\)/g, "").replace(/\(\s*backup\s*\)/ig, "").replace(/\b(f?hd|uhd|sd)\b/ig, "").replace(/\s+/g, " ").trim();
+function parseM3u(text) {
+  const out = []; let name = null;
+  for (const line of text.split(/\r?\n/)) {
+    if (line.startsWith("#EXTINF")) name = line.slice(line.lastIndexOf(",") + 1).trim();
+    else if (line && !line.startsWith("#") && name) { out.push({name, url: line.trim()}); name = null; }
+  }
+  return out;
+}
+function parseSpec(v) {
+  const m = String(v).match(/^\s*([a-z]{2,3})\s*:\s*(.+?)\s*$/i);
+  if (m) { let code = m[1].toLowerCase(); if (code === "uk") code = "gb"; if (COUNTRY_CODES.has(code)) return {code, name: m[2]}; }
+  return {code: DEFAULT_COUNTRY, name: String(v).trim()};
+}
+const LOADED = new Map();
+async function loadCountry(code) {
+  if (LOADED.has(code)) return LOADED.get(code);
+  const p = (async () => {
+    const res = await fetch(`${WORKER}/${code}.m3u8`);
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const map = new Map();
+    for (const e of parseM3u(await res.text())) {
+      const key = norm(e.name); if (!key) continue;
+      if (!map.has(key)) map.set(key, {country: code, key, name: cleanName(e.name) || e.name, sources: []});
+      map.get(key).sources.push(e);
+    }
+    for (const c of map.values()) c.sources.sort((a, b) => /backup/i.test(a.name) - /backup/i.test(b.name));
+    return map;
+  })();
+  LOADED.set(code, p);
+  p.catch(() => LOADED.delete(code));   // se falhar, pode tentar-se de novo
+  return p;
+}
+async function findChannel(spec) {
+  const {code, name} = parseSpec(spec);
+  try { return (await loadCountry(code)).get(norm(name)) || null; } catch (e) { return null; }
+}
+
+/* ---------- estado ---------- */
+let GAMES = [], TOTAL = 0, sNum = 1, FIRST = null;
+const slots = [];
+const stopWords = new Set();
+
+function makeSlot(i) {
+  const el = document.createElement("div");
+  el.className = "tile";
+  el.innerHTML = `
+    <video poster="${POSTER}" playsinline ${i === 0 ? "" : "muted"} autoplay></video>
+    <div class="empty">Clique para escolher o jogo e o canal</div>
+    <div class="status info"></div>
+    <div class="tb">
+      <span class="nm"></span>
+      <span class="srcs"></span>
+      <button class="mute" title="Som">${i === 0 ? "🔊" : "🔇"}</button>
+      <button class="fs" title="Ecrã inteiro">⛶</button>
+      <button class="chg" title="Mudar de jogo / canal">⇄</button>
+      <button class="stp" title="Parar">✕</button>
+    </div>`;
+  $("grid").appendChild(el);
+  const s = {i, el, video: el.querySelector("video"), status: el.querySelector(".status"), nm: el.querySelector(".nm"),
+    srcsEl: el.querySelector(".srcs"), muteBtn: el.querySelector(".mute"), hls: null, timer: null, token: 0,
+    game: null, channel: null, idx: 0, failed: new Set()};
+  el.addEventListener("click", e => { if (!e.target.isConnected || e.target.closest(".tb")) return; openPicker(s); });
+  s.srcsEl.addEventListener("click", e => {
+    e.stopPropagation();
+    const b = e.target.closest("button.src");
+    if (b) { s.failed.delete(+b.dataset.i); tryPlay(s, +b.dataset.i); }
+  });
+  s.muteBtn.onclick = () => toggleMute(s);
+  el.querySelector(".fs").onclick = () => { if (document.fullscreenElement) document.exitFullscreen(); else el.requestFullscreen?.(); };
+  el.querySelector(".chg").onclick = () => openPicker(s);
+  el.querySelector(".stp").onclick = () => stopSlot(s, true);
+  return s;
+}
+const setStatus = (s, text, kind) => { s.status.textContent = text; s.status.className = "status " + (kind || "info"); };
+function renderSrcs(s) {
+  const list = s.channel?.sources || [];
+  s.srcsEl.innerHTML = list.length < 2 ? "" : list.map((src, i) =>
+    `<button class="src${i === s.idx ? " on" : ""}${s.failed.has(i) ? " bad" : ""}" data-i="${i}" title="${esc(src.name)}">${i + 1}</button>`).join("");
+}
+function toggleMute(s) {
+  const willUnmute = s.video.muted;
+  for (const o of slots) { o.video.muted = true; o.muteBtn.textContent = "🔇"; }
+  if (willUnmute) { s.video.muted = false; s.muteBtn.textContent = "🔊"; }
+}
+function playWithFallback(s) {
+  s.video.play().catch(err => {
+    if (!err || err.name !== "NotAllowedError" || s.video.muted) return;
+    s.video.muted = true; s.muteBtn.textContent = "🔇"; s.wantSound = true; armUnmute();
+    s.video.play().catch(() => {});
+  });
+}
+let unmuteArmed = false;
+function armUnmute() {
+  if (unmuteArmed) return;
+  unmuteArmed = true;
+  const go = e => {
+    if (e.target.closest && e.target.closest(".mute")) { cleanup(); slots.forEach(o => o.wantSound = false); return; }
+    cleanup();
+    const s = slots.find(o => o.wantSound && o.channel);
+    slots.forEach(o => o.wantSound = false);
+    if (s && slots.every(o => o.video.muted)) { s.video.muted = false; s.muteBtn.textContent = "🔊"; }
+  };
+  const cleanup = () => { unmuteArmed = false; for (const ev of ["pointerdown", "keydown"]) document.removeEventListener(ev, go, true); };
+  for (const ev of ["pointerdown", "keydown"]) document.addEventListener(ev, go, true);
+}
+function teardown(s) {
+  clearTimeout(s.timer);
+  if (s.hls) { s.hls.destroy(); s.hls = null; }
+  s.video.onplaying = null; s.video.onerror = null;
+  s.video.pause(); s.video.removeAttribute("src"); s.video.load();
+}
+function stopSlot(s, clear) {
+  s.token++; teardown(s); s.el.classList.remove("loading");
+  if (clear) {
+    s.game = null; s.channel = null; s.failed = new Set();
+    s.el.classList.remove("has");
+    s.video.muted = s.i !== 0; s.muteBtn.textContent = s.i === 0 ? "🔊" : "🔇";
+    setStatus(s, "", "info");
+  }
+}
+function playChannel(s, game, channel, label) {
+  s.game = game; s.channel = channel; s.failed = new Set();
+  s.nm.innerHTML = `${esc(game.home)} × ${esc(game.away)}<small>${esc(label || channel.name)}</small>`;
+  s.el.classList.add("has");
+  tryPlay(s, 0);
+}
+function tryPlay(s, i) {
+  teardown(s);
+  s.idx = i;
+  const my = ++s.token, src = s.channel.sources[i];
+  renderSrcs(s);
+  setStatus(s, `A tentar fonte ${i + 1}/${s.channel.sources.length}…`, "info");
+  s.el.classList.add("loading");
+  const fail = () => {
+    if (my !== s.token) return;
+    teardown(s); s.failed.add(i);
+    const next = s.channel.sources.findIndex((_, j) => j > i && !s.failed.has(j));
+    if (next !== -1) { tryPlay(s, next); return; }
+    renderSrcs(s); s.el.classList.remove("loading");
+    setStatus(s, "Nenhuma fonte funcionou — tenta outro canal deste jogo (⇄).", "err");
+  };
+  const v = s.video;
+  v.onplaying = () => { if (my !== s.token) return; clearTimeout(s.timer); s.el.classList.remove("loading"); setStatus(s, "", "ok"); };
+  s.timer = setTimeout(fail, SOURCE_TIMEOUT_MS);
+  if (v.canPlayType("application/vnd.apple.mpegurl")) { v.onerror = fail; v.src = src.url; playWithFallback(s); }
+  else if (window.Hls && Hls.isSupported()) {
+    s.hls = new Hls();
+    s.hls.on(Hls.Events.ERROR, (_, d) => { if (d.fatal) fail(); });
+    s.hls.loadSource(src.url); s.hls.attachMedia(v); playWithFallback(s);
+  } else { clearTimeout(s.timer); s.el.classList.remove("loading"); setStatus(s, "Este browser não suporta HLS.", "err"); }
+}
+
+/* ---------- seletor: 1.º o jogo, 2.º o canal ---------- */
+let pickerSlot = null, pickerGame = null;
+let pickerBack = null;
+const freeGames = () => GAMES.filter(g => !slots.some(o => o.game === g));   // jogos que ainda não estão em nenhum player
+function openPicker(s) { pickerSlot = s; (s.game ? showMenu : showGames)(); $("pk").classList.add("on"); }
+// player com jogo: "escolher outra fonte" (outro canal do mesmo jogo) e "escolher outro jogo" (escondido se todos os jogos já estão em players)
+function showMenu() {
+  pickerGame = null; pickerBack = null;
+  $("pkback").style.display = "none";
+  $("pkt").textContent = `${pickerSlot.game.home} × ${pickerSlot.game.away}`;
+  $("list").innerHTML = `<button data-a="src">Escolher outra fonte</button>` + (freeGames().length ? `<button data-a="game">Escolher outro jogo</button>` : "");
+}
+function closePicker() { $("pk").classList.remove("on"); pickerSlot = null; pickerGame = null; }
+function showGames() {
+  pickerGame = null; pickerBack = pickerSlot.game ? showMenu : null;
+  $("pkback").style.display = pickerBack ? "" : "none"; $("pkback").textContent = "← Voltar";
+  $("pkt").textContent = `Player ${pickerSlot.i + 1} — escolher jogo`;
+  const list = freeGames();   // só jogos que ainda não estão num player
+  $("list").innerHTML = list.length ? list.map(g => {
+    const gi = GAMES.indexOf(g);
+    return `<button class="gm" data-g="${gi}"><span class="g"><b>${esc(g.home)} × ${esc(g.away)}</b><small>${esc(g.time)}${g.comp ? " · " + esc(g.comp) : ""}</small></span><small>${g.ch.length} canal(is)</small></button>`;
+  }).join("") : "<p>Todos os jogos em direto já estão num player.</p>";
+}
+async function showChannels(gi) {
+  const g = GAMES[gi]; pickerGame = g;
+  pickerBack = pickerSlot.game === g ? showMenu : showGames;   // vindo do menu volta ao menu
+  $("pkback").style.display = ""; $("pkback").textContent = "← Voltar";
+  $("pkt").textContent = `${g.home} × ${g.away}`;
+  $("list").innerHTML = "<p>A carregar canais…</p>";
+  const found = await Promise.all(g.ch.map(async c => ({c, ch: await findChannel(c.spec)})));
+  if (pickerGame !== g) return;
+  const ok = found.filter(x => x.ch);
+  $("list").innerHTML = ok.length ? ok.map(({c, ch}) => {
+    const cur = pickerSlot?.channel === ch && pickerSlot.game === g;
+    return `<button class="${cur ? "cur" : ""}" data-s="${esc(c.spec)}">${esc(c.label)}<small>${ch.sources.length > 1 ? ch.sources.length + " fontes" : ""}</small></button>`;
+  }).join("") : "<p>Nenhum canal deste jogo foi encontrado nas playlists.</p>";
+}
+$("pkback").onclick = () => (pickerBack || showGames)();
+$("pk").addEventListener("click", async e => {
+  if (e.target === $("pk")) return closePicker();
+  const ba = e.target.closest("button[data-a]");
+  if (ba) return ba.dataset.a === "src" ? showChannels(GAMES.indexOf(pickerSlot.game)) : showGames();
+  const bg = e.target.closest("button[data-g]");
+  if (bg) {
+    const gi = +bg.dataset.g, g = GAMES[gi];
+    if (g.ch.length === 1) { const s = pickerSlot, ch = await findChannel(g.ch[0].spec); if (ch) { closePicker(); playChannel(s, g, ch, g.ch[0].label); return; } }
+    return showChannels(gi);
+  }
+  const bs = e.target.closest("button[data-s]");
+  if (!bs || !pickerSlot || !pickerGame) return;
+  const s = pickerSlot, g = pickerGame, c = g.ch.find(x => x.spec === bs.dataset.s), ch = await findChannel(bs.dataset.s);
+  closePicker();
+  if (ch) playChannel(s, g, ch, c?.label);
+});
+document.addEventListener("keydown", e => { if (e.key === "Escape") closePicker(); });
+
+/* ---------- menu, ecrã inteiro ---------- */
+// mudar o nº de players substitui a entrada do histórico (assim o "voltar" da página de jogos fecha logo o player)
+$("sizes").addEventListener("click", e => { const a = e.target.closest("a"); if (!a) return; e.preventDefault(); location.replace(a.href); });
+const hdr = document.querySelector("header");
+let hideT = null;
+const showHdr = () => { clearTimeout(hideT); hdr.classList.add("show"); };
+const hideHdr = (ms = 800) => { clearTimeout(hideT); hideT = setTimeout(() => hdr.classList.remove("show"), ms); };
+document.addEventListener("mousemove", e => { if (e.clientY <= 40) showHdr(); else if (!hdr.matches(":hover")) hideHdr(); });
+hdr.addEventListener("mouseenter", showHdr);
+hdr.addEventListener("mouseleave", () => hideHdr(400));
+$("tab").addEventListener("click", () => { if (hdr.classList.contains("show")) hdr.classList.remove("show"); else { showHdr(); hideHdr(5000); } });
+const fsBtn = $("fsbtn");
+function togglePageFullscreen() { if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen?.().catch(() => {}); }
+if (!document.fullscreenEnabled) fsBtn.style.display = "none";
+fsBtn.addEventListener("click", e => { e.preventDefault(); togglePageFullscreen(); });
+document.addEventListener("fullscreenchange", () => { fsBtn.textContent = document.fullscreenElement ? "⛶ Sair do ecrã inteiro" : "⛶ Ecrã inteiro"; });
+document.addEventListener("keydown", e => {
+  if (e.key.toLowerCase() !== "f" || e.ctrlKey || e.metaKey || e.altKey || e.target.closest("input, textarea")) return;
+  togglePageFullscreen();
+});
+
+/* ---------- arranque ---------- */
+if (window.parent !== window) $("backlink").style.display = "none";   // dentro do iframe da página de jogos não há para onde voltar: fecha-se no “Fechar”
+function fatal(msg) {
+  $("fatal").style.display = "block";
+  $("fatal").innerHTML = `${esc(msg)}<br><br><a href="jogos-portugueses.html">← Voltar aos jogos</a>`;
+}
+(async () => {
+  const m = location.hash.match(/[#&]d=([^&]+)/);
+  if (!m) return fatal("Abre esta página a partir do botão “Abrir todos em direto” da página de jogos.");
+  let data;
+  try { data = await decodePayload(m[1]); } catch (e) { return fatal("Não consegui ler os jogos do endereço (copiado por inteiro?). Volta à página de jogos e carrega outra vez no botão."); }
+  GAMES = data.games; TOTAL = data.n; FIRST = data.first;
+  $("cnt").textContent = `${TOTAL} jogo(s) em direto` + (GAMES.length < TOTAL ? ` · ${GAMES.length} com canal` : "");
+  if (FIRST) $("cnt").textContent = "";   // aberto a partir de um canal: o jogo pode nem estar em direto
+  // nº de players possíveis: 1 a min(4, jogos). Com 1 jogo não há escolha e os botões não aparecem
+  const maxP = Math.max(1, Math.min(4, GAMES.length)), q = parseInt(new URLSearchParams(location.search).get("s-num"), 10);
+  sNum = q >= 1 && q <= maxP ? q : maxP;
+  $("grid").className = "n" + sNum;
+  $("sizes").innerHTML = maxP < 2 ? "" : Array.from({length: maxP}, (_, k) => k + 1)
+    .map(n => `<a href="?s-num=${n}${esc(location.hash)}"${n === sNum ? ' class="on"' : ""}>${n} player${n > 1 ? "s" : ""}</a>`).join("");
+  for (let i = 0; i < sNum; i++) slots.push(makeSlot(i));
+  if (!GAMES.length) return fatal("Nenhum jogo em direto tem canal disponível.");
+  // abre já um jogo em cada player (o 1.º canal de cada jogo que exista nas playlists); depois escolhe-se à mão
+  const codes = new Set(GAMES.flatMap(g => g.ch.map(c => parseSpec(c.spec).code)));
+  await Promise.allSettled([...codes].map(loadCountry));
+  for (let i = 0; i < slots.length && i < GAMES.length; i++) {
+    const g = GAMES[i];
+    const order = i === 0 && FIRST ? [...g.ch].sort((a, b) => (b.spec === FIRST) - (a.spec === FIRST)) : g.ch;   // o canal clicado na página de jogos arranca primeiro
+    for (const c of order) { const ch = await findChannel(c.spec); if (ch) { playChannel(slots[i], g, ch, c.label); break; } }
+  }
+})();
+</script>
+</body></html>

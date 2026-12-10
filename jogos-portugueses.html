@@ -1,0 +1,754 @@
+<!DOCTYPE html>
+<html lang="pt"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Jogos com equipas portuguesas</title>
+<style>
+body{font-family:system-ui,sans-serif;max-width:760px;margin:2rem auto;padding:0 1rem;background:#111;color:#eee}
+h1{margin-bottom:.4rem}
+.tabs{display:flex;gap:.5rem;margin:1rem 0 .6rem;flex-wrap:wrap;align-items:center}
+button.liveall{background:#a33;color:#fff;border:0;padding:.5rem 1rem;border-radius:6px;cursor:pointer;font-size:1rem;margin-left:auto}
+button.liveall:disabled{opacity:.5;cursor:default}
+#livenote{font-size:.85rem;color:#aaa;min-height:1em}
+#livenote.err{color:#f99}
+button.tab{background:#1b1b1b;color:#aaa;border:1px solid #333;padding:.5rem 1.4rem;border-radius:6px;cursor:pointer;font-size:1rem}
+button.tab.on{background:#2a2a2a;color:#fff;border-color:#666}
+#note{font-size:.9rem;color:#aaa}
+#warn{font-size:.9rem;color:#f99;margin:.6rem 0}
+.sub{color:#999;font-size:.85rem;text-transform:uppercase;letter-spacing:.05em;margin:1.4rem 0 .3rem}
+.m{display:flex;flex-wrap:wrap;gap:1rem;align-items:center;padding:.6rem;background:#1b1b1b;border-radius:6px;margin:.4rem 0}
+.m.live{outline:1px solid #7a2a2a}
+.m.done{opacity:.5}
+.t{width:3.2rem;font-weight:bold;flex-shrink:0}
+.e{display:flex;align-items:center;gap:.4rem;flex-shrink:0}
+.cr{width:30px;height:30px;object-fit:contain;display:block}
+.cr.ini{display:grid;place-items:center;border-radius:50%;background:#2a2a2a;color:#bbb;font-size:.7rem;font-weight:bold}
+/* VS: barra vermelha inclinada com "VS" por cima (markup do teu test.html) */
+.vs-slash{position:relative;display:flex;align-items:center;justify-content:center;width:30px;height:38px;flex-shrink:0}
+.vs-slash::before{content:"";position:absolute;width:3px;height:38px;background-color:#ef4444;border-radius:2px;transform:rotate(24deg);box-shadow:0 0 10px rgba(239,68,68,.85)}
+.vs-slash span{position:relative;z-index:1;background-color:#1b1b1b;padding:1px 3px;font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;color:#fff;font-weight:900;font-style:italic;font-size:.98rem;letter-spacing:.5px;line-height:1}
+.i small{display:block;color:#999;margin-top:2px}
+.i a{color:inherit;text-decoration:none}
+.i a:hover{text-decoration:underline}
+.i .lv{color:#f66;font-size:.75rem;font-weight:bold;margin-left:.4rem}
+.i .sc{display:inline-block;margin-left:.55rem;padding:1px 8px;border-radius:5px;background:#2a2a2a;color:#fff;font-weight:800;font-variant-numeric:tabular-nums;letter-spacing:.03em}
+.c{margin-left:auto;display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end;max-width:50%}
+.c .ch{padding:2px 8px;border-radius:10px;font-size:.85rem;background:#1f3d2a;color:#9f9}
+.c .ch:not(.none){box-sizing:border-box;width:5.6rem;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}   /* texto (sem logótipo): mesma largura dos logótipos */
+.c a.cl{text-decoration:none;color:inherit;cursor:pointer}
+.c a.cl:hover{border-color:#9f9}
+.c .cl.nostream{opacity:.55}
+.c .cl{box-sizing:border-box;height:28px;width:5.6rem;padding:0 .45rem;display:inline-flex;align-items:center;justify-content:center;gap:.34rem;border-radius:8px;border:1px solid rgba(255,255,255,.18);overflow:hidden;flex:none}
+.c .cl img{height:13px;width:auto;max-width:100%;object-fit:contain;display:block}
+.c .cl.q img{height:19px}
+.c .cl b{font-size:.86rem;font-weight:800;color:#fff;line-height:1}
+.c .ch.approx{background:#2a2f1f;color:#cd9;border:1px dashed #6a7a4a}
+.c .more{flex:none;width:26px;height:28px;display:inline-flex;align-items:center;justify-content:center;background:none;border:0;color:#9cf;cursor:pointer;font-size:.9rem;padding:0;border-radius:6px;line-height:1}
+#pv{position:fixed;inset:2.5vh 2vw;z-index:50;display:flex;flex-direction:column;background:#000;border:1px solid #333;border-radius:10px;overflow:hidden;box-shadow:0 0 0 100vmax rgba(0,0,0,.75)}
+#pv[hidden]{display:none}
+#pv.full{inset:0;border-radius:0;border:0;box-shadow:none}
+#pvbar{flex:none;display:flex;align-items:center;gap:.5rem;padding:.35rem .6rem;background:#141414;border-bottom:1px solid #2a2a2a}
+#pvt{flex:1;font-size:.85rem;color:#999;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#pvbar button{background:#2a2a2a;color:#eee;border:0;border-radius:6px;padding:.3rem .8rem;cursor:pointer;font-size:.85rem}
+#pvbar button:hover{background:#2a4a7a}
+#pvbar #pvc:hover{background:#7a2a2a}
+#pvf{flex:1;width:100%;border:0;background:#000}
+.c .more.ph{visibility:hidden;pointer-events:none}
+.c .more:hover{background:#1f2f45}
+.c .more.open{transform:rotate(180deg)}
+.mp{flex:0 0 100%;display:flex;flex-wrap:wrap;gap:6px;border-top:1px solid #2c2c2c;padding-top:.6rem}
+.mp .lbl{width:100%;font-size:.75rem;color:#888}
+.mp a.ch.intl{padding:2px 8px;border-radius:10px;font-size:.85rem;background:#1f2f45;color:#9cf;text-decoration:none}
+.mp a.ch.intl:hover{outline:1px solid #9cf}
+.c .ch.none{background:#2a2a2a;color:#888}
+.foot{font-size:.8rem;color:#777;margin-top:2rem}
+</style></head><body>
+<h1>Jogos com equipas portuguesas</h1>
+<div class="tabs"><button class="tab on" id="tab-today">Hoje</button><button class="tab" id="tab-tomorrow">Amanhã</button><button class="liveall" id="liveall" disabled>▶ Abrir todos em direto</button></div>
+<div id="livenote"></div>
+<div id="note"></div>
+<div id="warn"></div>
+<div id="out">A carregar…</div>
+<div class="foot">Fonte: Dia de Jogo (diadejogo.pt/onde-da-a-bola). Horas de Lisboa. Só aparecem jogos com canal confirmado (os que ainda não têm canal marcado ficam escondidos).
+Resultados: LiveScores (livescores.com). Abre com <code>?debug=1</code> para ver o que foi lido das páginas.</div>
+
+<div id="pv" hidden>
+  <div id="pvbar"><span id="pvt"></span><button id="pvx" type="button">Expandir</button><button id="pvc" type="button">Fechar</button></div>
+  <iframe id="pvf" title="Player" allow="autoplay; fullscreen; picture-in-picture; encrypted-media" allowfullscreen></iframe>
+</div>
+<script>
+// Mesmo Worker CORS da página football-streams. Um único pedido traz hoje e os dias seguintes.
+const PROXY = "https://mycors.monteiro-n.workers.dev?";
+const PAGE = "https://diadejogo.pt/onde-da-a-bola/";
+const GAME_MINUTES = 110;
+const params = new URLSearchParams(location.search);
+
+/* ---------- datas (Lisboa) ---------- */
+const lisbonDay = ms => new Date(ms).toLocaleDateString("sv-SE", {timeZone: "Europe/Lisbon"});
+function addDays(ymd, n) { const d = new Date(ymd + "T12:00:00Z"); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); }
+function lisbonToUtc(day, h, mi) {          // hora de Lisboa -> instante UTC
+  const [y, mo, d] = day.split("-").map(Number);
+  const guess = Date.UTC(y, mo - 1, d, h, mi);
+  const off = t => { const p = {}; for (const x of new Intl.DateTimeFormat("en-US", {timeZone: "Europe/Lisbon", hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit"}).formatToParts(new Date(t))) p[x.type] = x.value; return Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour % 24, +p.minute, +p.second) - Math.floor(t / 1000) * 1000; };
+  let t = guess - off(guess); t = guess - off(t); return t;
+}
+const TODAY = lisbonDay(Date.now()), TOMORROW = addDays(TODAY, 1);
+
+/* ---------- equipas / competições portuguesas ---------- */
+const PT_TEAMS = /^portugal\b|\bbenfica\b|\bporto\b(?!\s*alegre)|^sporting( cp| lisbon| lisboa| clube de portugal)?$|sporting braga|\bbraga\b|vit[oó]ria (sc|guimar)|guimar[aã]es|famalic[aã]o|casa pia|gil vicente|moreirense|estoril|arouca|rio ave|santa clara|boavista|farense|alverca|tondela|estrela da amadora|\bavs\b|portimonense|mar[ií]timo/i;
+const PT_COMP = /liga portugal|liga 3|next gen|ta[cç]a|supertaça|campeonato de portugal|sele[cç][aã]o|portugal/i;
+
+/* ---------- ler a página do Dia de Jogo ---------- */
+// Emblema de cada equipa: o <img> (e as iniciais de reserva) que vêm antes de cada <strong>
+function crestOf(strong) {
+  let img = "", ini = "";
+  for (let el = strong.previousElementSibling; el && el.tagName !== "I" && el.tagName !== "STRONG"; el = el.previousElementSibling) {
+    const im = el.tagName === "IMG" ? el : el.querySelector("img");
+    if (im && !img) img = im.getAttribute("src") || "";
+    const ii = el.classList.contains("emb-ini") ? el : el.querySelector(".emb-ini");
+    if (ii && !ini) ini = ii.textContent.trim();
+  }
+  if (img.startsWith("/")) img = "https://diadejogo.pt" + img;
+  return {img, ini};
+}
+// <li.ondebola-linha> > .ob-link > a.ob-cobre(href jogo, opcional) · .ob-hora · .ob-jogo > strong ×2 · .ob-marca (canal exato) | .ob-canal (só o operador)
+// Cada dia seguinte vem num <div.ob-dia> com <h3><a href=".../amanha" ou ".../AAAA-MM-DD">; as linhas fora de .ob-dia são as de hoje.
+function parseDiaDeJogo(html, want = null) {   // want = conjunto de dias a ler (null = todos)
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  const pageToday = doc.querySelector("a.cal-dia-on[data-dia]")?.dataset.dia || TODAY;
+  const amanha = doc.querySelector('a[href$="/amanha"][data-dia]')?.dataset.dia || addDays(pageToday, 1);
+  const days = {}, seen = new Set();
+  let skipped = 0, firstRow = null;
+
+  for (const row of doc.querySelectorAll("li.ondebola-linha")) {
+    let day = pageToday;
+    const dia = row.closest(".ob-dia");
+    if (dia) {
+      const href = dia.querySelector("h3 a")?.getAttribute("href") || "";
+      day = /\/amanha\/?$/.test(href) ? amanha : (/(\d{4}-\d\d-\d\d)/.exec(href) || [])[1] || null;
+      if (!day) { skipped++; continue; }
+    }
+    if (want && !want.has(day)) continue;
+    const strongs = [...row.querySelectorAll(".ob-jogo strong")];
+    const teams = strongs.map(s => s.textContent.trim());
+    const tm = /(\d{1,2}):(\d{2})/.exec(row.querySelector(".ob-hora")?.textContent || "");
+    if (teams.length !== 2 || !tm) { skipped++; continue; }
+    firstRow = firstRow || row.outerHTML.slice(0, 1500);
+
+    const sec = row.closest("section"), hd = sec?.querySelector("h2,h3,h4");
+    let comp = "", round = "";
+    if (hd) {
+      round = hd.querySelector("small")?.textContent.trim() || "";
+      const c = hd.cloneNode(true); c.querySelector("small")?.remove();
+      comp = c.textContent.replace(/\s+/g, " ").trim();
+    }
+
+    const channels = [], names = new Set();
+    for (const m of row.querySelectorAll(".ob-marca")) {
+      const name = (m.getAttribute("title") || m.querySelector("img")?.getAttribute("alt") || "").trim();
+      if (!name || names.has(name)) continue;
+      names.add(name);
+      let logo = m.querySelector("img")?.getAttribute("src") || "";
+      if (logo.startsWith("/")) logo = "https://diadejogo.pt" + logo;
+      const bg = /^#[0-9a-f]{3,8}$/i.test(m.style.background || m.style.backgroundColor || "") ? (m.style.background || m.style.backgroundColor) : (/#[0-9a-f]{3,8}/i.exec(m.getAttribute("style") || "") || ["#000"])[0];
+      channels.push({name, exact: true, logo, bg, num: m.querySelector("b")?.textContent.trim() || ""});
+    }
+    for (const c of row.querySelectorAll(".ob-canal")) {
+      const name = c.textContent.trim();
+      if (name && !names.has(name)) { names.add(name); channels.push({name, exact: false, hint: c.getAttribute("title") || ""}); }
+    }
+
+    const href = row.querySelector("a.ob-cobre")?.getAttribute("href") || "";
+    const key = href || `${day}|${teams.join("|")}|${tm[0]}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    const [home, away] = teams;
+    (days[day] = days[day] || []).push({
+      match: `${home} × ${away}`, home, away, crests: strongs.map(crestOf), time: tm[1].padStart(2, "0") + ":" + tm[2],
+      start: lisbonToUtc(day, +tm[1], +tm[2]), day,
+      competition: comp, round, channels,
+      url: href ? "https://diadejogo.pt" + href : "", id: (/\/(\d+)-/.exec(href) || [])[1] || "",
+      pt: PT_TEAMS.test(home) || PT_TEAMS.test(away) || PT_COMP.test(comp)
+    });
+  }
+  for (const d of Object.keys(days)) days[d].sort((a, b) => a.start - b.start);
+  return {days, pageToday, skipped, rows: doc.querySelectorAll("li.ondebola-linha").length, firstRow};
+}
+
+let RAW = "", TOMORROW_DONE = false;
+const cacheHtml = h => { try { localStorage.setItem("dj:page", JSON.stringify({t: Date.now(), h})); } catch (e) {} };
+const cachedHtml = () => { try { const v = JSON.parse(localStorage.getItem("dj:page")); return v && Date.now() - v.t < 6 * 3600000 ? v.h : ""; } catch (e) { return ""; } };
+async function load() {
+  const res = await fetch(PROXY + PAGE);
+  if (!res.ok) throw new Error("HTTP " + res.status);
+  RAW = await res.text();
+  cacheHtml(RAW);
+  TOMORROW_DONE = params.has("debug") || params.get("format") === "json";
+  return {...parseDiaDeJogo(RAW, TOMORROW_DONE ? null : new Set([TODAY])), http: res.status, bytes: RAW.length};
+}
+// Amanhã é lido só depois de hoje estar no ecrã (ou quando se clica no separador)
+function loadTomorrow() {
+  if (TOMORROW_DONE || !RAW || !DATA) return;
+  TOMORROW_DONE = true;
+  const r = parseDiaDeJogo(RAW, new Set([TOMORROW]));
+  Object.assign(DATA.days, r.days);
+  render();
+}
+
+
+/* ---------- resultados (LiveScores) ---------- */
+// <a href="/football/pais/liga/casa-vs-fora/ID/"> com, por ordem, estes textos: estado · equipa da casa · golos · "-" · golos · equipa de fora
+// (não uso os nomes das classes: são códigos que mudam; uso a ordem dos textos e o ID no endereço)
+const SCORES_URL = "https://www.livescores.com/?tz=0";
+let SC = null, SC_ERR = "", SC_INFO = {};
+const stripAcc = s => String(s).toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").trim();
+const NAME_STOP = new Set(["as","fc","sc","cf","cd","de","da","do","dos","das","the","club","clube","sad","futebol","ud","gd","sl","ac","afs"]);
+const toks = s => new Set(stripAcc(s).split(/[^a-z0-9]+/).filter(w => w.length > 1 && !NAME_STOP.has(w)));
+const common = (a, b) => [...a].filter(t => b.has(t)).length;
+
+function parseLiveScores(html) {
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  const games = [];
+  let anchors = 0, sample = null;
+  for (const a of doc.querySelectorAll('a[href^="/football/"]')) {
+    const href = a.getAttribute("href");
+    const id = (/\/(\d+)\/?(?:[?#]|$)/.exec(href) || [])[1];
+    if (!id) continue;
+    anchors++;
+    const leaves = [], w = doc.createTreeWalker(a, 4);
+    for (let n = w.nextNode(); n; n = w.nextNode()) { const t = n.nodeValue.trim(); if (t) leaves.push(t); }
+    sample = sample || a.outerHTML.slice(0, 700);
+    const i = leaves.findIndex((t, k) => /^[-–]$/.test(t) && /^\d+$/.test(leaves[k - 1] || "") && /^\d+$/.test(leaves[k + 1] || ""));
+    if (i < 3 || i + 2 >= leaves.length) continue;                 // ainda não começou: não há resultado
+    const status = leaves[0];
+    games.push({
+      id, status, home: leaves[i - 2], away: leaves[i + 2], hs: leaves[i - 1], as: leaves[i + 1],
+      state: /^(FT|AET|AP|Awd\.?)$/i.test(status) ? "done" : "live"
+    });
+  }
+  return {games, anchors, sample};
+}
+
+// 1) pelo ID (os links do Dia de Jogo trazem o mesmo número); 2) senão pelos nomes das equipas
+function applyScores() {
+  if (!DATA || !SC) return;
+  const list = DATA.days[TODAY] || [];
+  const byId = new Map(SC.games.map(s => [s.id, s])), used = new Set();
+  for (const g of list) {
+    g.sc = (g.id && byId.get(g.id)) || null;
+    if (g.sc) used.add(g.sc.id);
+  }
+  for (const g of list) {
+    if (g.sc) continue;
+    const H = toks(dropYouth(g.home)), A = toks(dropYouth(g.away)), gy = isYouth(g.home) || isYouth(g.away);
+    let best = null, bestScore = 0;
+    for (const s of SC.games) {
+      if (used.has(s.id)) continue;
+      if ((isYouth(s.home) || isYouth(s.away)) !== gy) continue;   // Sub-19 não pode ficar com o resultado do jogo principal (nem ao contrário)
+      const h = common(H, toks(dropYouth(s.home))), a = common(A, toks(dropYouth(s.away)));
+      if (h && a && h + a > bestScore) { best = s; bestScore = h + a; }   // as duas equipas têm de coincidir
+    }
+    if (best) { g.sc = best; used.add(best.id); }
+  }
+}
+
+async function loadScores() {
+  const info = {url: SCORES_URL};
+  try {
+    const res = await fetch(PROXY + SCORES_URL);
+    info.http = res.status;
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const html = await res.text();
+    const r = parseLiveScores(html);
+    Object.assign(info, {bytes: html.length, anchors: r.anchors, withScore: r.games.length, firstLinkHtml: r.sample});
+    SC = r; SC_ERR = "";
+  } catch (e) { info.error = e.message; SC_ERR = e.message; }
+  SC_INFO = info;
+  applyScores();
+  render();
+}
+
+
+/* ---------- integração com multiple-streams (a tua playlist) ---------- */
+const PLAYLIST_URL = "https://vavoo-m3u.monteiro-n.workers.dev/playlist.m3u?country=Portugal";
+const MAX_PLAYERS = 4;                         // máximo de jogos abertos de uma vez
+const NOISE = new Set(["hd","fhd","uhd","sd","4k","pt","portugal","raw","backup","hevc","h265","1080p","720p"]);
+const norm = s => String(s).toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "")
+  .replace(/\(\s*\d+\s*\)/g, " ").replace(/\+/g, " plus ")
+  .replace(/[^a-z0-9]+/g, " ").trim().split(" ").filter(w => w && !NOISE.has(w)).join("");
+// nomes alternativos na playlist (chave = nome normalizado do canal)
+const ALIASES = { btv: ["benficatv"], benficatv: ["btv"], sportingtv: ["scptv"] };
+function parseM3u(text) {
+  const out = []; let name = null;
+  for (const line of text.split(/\r?\n/)) {
+    if (line.startsWith("#EXTINF")) name = line.slice(line.lastIndexOf(",") + 1).trim();
+    else if (line && !line.startsWith("#") && name) { out.push({name, url: line.trim()}); name = null; }
+  }
+  return out;
+}
+let INDEX = new Map(), PLAYLIST_OK = false;
+async function loadPlaylist() {
+  try {
+    const res = await fetch(PLAYLIST_URL);
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    for (const e of parseM3u(await res.text())) {
+      const k = norm(e.name);
+      if (!INDEX.has(k)) INDEX.set(k, []);
+      INDEX.get(k).push(e);
+    }
+    PLAYLIST_OK = true;
+  } catch (err) { console.warn("Playlist indisponível:", err.message); }
+  render(); updateLive();
+}
+function streamsFor(channel) {
+  const k = norm(channel), seen = new Set(), list = [];
+  for (const key of [k, ...(ALIASES[k] || [])]) for (const e of INDEX.get(key) || []) if (!seen.has(e.url)) { seen.add(e.url); list.push(e); }
+  return list.sort((a, b) => /backup/i.test(a.name) - /backup/i.test(b.name));
+}
+// chave do canal tal como a página multiple-streams a conhece (nome na playlist, normalizado)
+function channelKey(channel) { const s = streamsFor(channel); return s.length ? norm(s[0].name) : null; }
+const LIVE_PAGE = "livenowplayer.html";   // mesma pasta que esta página
+// Todos os jogos em direto (por ordem de início) com os canais que têm stream: portugueses (playlist) + fontes internacionais
+function liveGames() {
+  const now = Date.now();
+  const live = Object.values(DATA?.days || {}).flat().filter(g => isLive(g, now)).sort((a, b) => a.start - b.start);
+  const games = [];
+  for (const g of live) { const e = gameEntry(g); if (e) games.push(e); }
+  return {games, totalLive: live.length};
+}
+// [casa, fora, hora, competição, [[spec, rótulo], ...]] com todos os canais do jogo que têm stream (portugueses + internacionais); null se não houver nenhum
+function gameEntry(g) {
+  const ch = [], seen = new Set();
+  for (const c of g.channels.filter(c => c.exact)) {
+    const key = PLAYLIST_OK ? channelKey(c.name) : null;
+    if (key && !seen.has(key)) { seen.add(key); ch.push([key, c.num && !new RegExp("\\b" + c.num + "$").test(c.name) ? c.name + " " + c.num : c.name]); }   // o nome já traz o número (DAZN 1)
+  }
+  for (const x of intlOf(g)) if (!seen.has(x.spec)) { seen.add(x.spec); ch.push([x.spec, `${x.label} · ${x.ch}`]); }
+  return ch.length ? [g.home, g.away, g.time, g.competition, ch] : null;
+}
+const findGameByKey = k => Object.values(DATA?.days || {}).flat().find(g => gKey(g) === k);
+// {v, n, g} -> JSON -> deflate-raw -> base64url ("z" + ...); sem CompressionStream vai JSON simples ("p" + ...)
+const bytesToB64u = u => { let s = ""; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""); };
+async function encodePayload(obj) {
+  const raw = new TextEncoder().encode(JSON.stringify(obj));
+  if (typeof CompressionStream !== "undefined") {
+    try { return "z" + bytesToB64u(new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new CompressionStream("deflate-raw"))).arrayBuffer())); } catch (e) {}
+  }
+  return "p" + bytesToB64u(raw);
+}
+function updateLive() {
+  const b = $("liveall"); if (!b) return;
+  b.disabled = !DATA || !PLAYLIST_OK;
+  const n = $("livenote"); n.className = "";
+  if (!PLAYLIST_OK) { n.textContent = ""; return; }
+  const t = liveGames().totalLive;
+  n.textContent = t ? `${t} jogo(s) em direto agora` : "Nenhum jogo em direto neste momento";
+}
+async function openAllLive() {
+  const sel = liveGames(), n = $("livenote");
+  n.className = "";
+  if (!sel.games.length) {
+    n.className = "err";
+    n.textContent = sel.totalLive ? "Há jogos em direto, mas nenhum com canal disponível na playlist." : "Não há jogos em direto neste momento.";
+    return;
+  }
+  openPlayer(`${LIVE_PAGE}#d=${await encodePayload({v: 1, n: sel.totalLive, g: sel.games})}`, `${sel.games.length} jogo(s) em direto`);
+}
+
+/* ---------- fontes internacionais (LiveSoccerTV) — só países com playlist em multiple-streams ---------- */
+const WORKER = "https://vavoo-m3u.monteiro-n.workers.dev";
+const LSTV = "https://www.livesoccertv.com";
+// nome do país no LiveSoccerTV (pt/en, sem acentos) -> códigos de playlist do multiple-streams (Portugal fica de fora: já vem do Dia de Jogo)
+const LSTV_COUNTRIES = {
+  espanha:["es"], spain:["es"], franca:["fr","frs"], france:["fr","frs"],
+  "reino unido":["gb"], "united kingdom":["gb"], uk:["gb"], inglaterra:["gb"], england:["gb"],
+  alemanha:["de"], germany:["de"], italia:["it"], italy:["it"],
+  "paises baixos":["nl"], holanda:["nl"], netherlands:["nl"], polonia:["pl"], poland:["pl"],
+  romenia:["ro"], romania:["ro"], bulgaria:["bg"], croacia:["hr"], croatia:["hr"], albania:["al"],
+  servia:["bal"], serbia:["bal"], bosnia:["bal"], montenegro:["bal"], eslovenia:["bal"], slovenia:["bal"], macedonia:["bal"], kosovo:["bal"],
+  russia:["ru"], turquia:["tr"], turkey:["tr"], argentina:["ar"]
+};
+const CC_LABEL = {es:"ES", fr:"FR", frs:"FR", gb:"UK", de:"DE", it:"IT", nl:"NL", pl:"PL", ro:"RO", bg:"BG", hr:"HR", al:"AL", bal:"BAL", ru:"RU", tr:"TR", ar:"AR"};
+const CC_CACHE = new Map();   // código -> {map, list} | null se falhou
+const PL_GENERIC = new Set(["tv","hd","fhd","uhd","sd","4k","go","now","live","raw","backup","hevc","h265","1080p","720p","channel","canal"]);
+// o LiveSoccerTV junta o país ao nome ("DAZN 1 Germany", "Sky Sport Austria 1"): estas palavras não contam na comparação
+const PL_COUNTRY = new Set(["germany","deutschland","alemanha","austria","switzerland","suisse","schweiz","spain","espana","espanha","france","franca","italy","italia","uk","england","netherlands","holland","poland","polska","romania","bulgaria","croatia","albania","russia","turkey","turkiye","argentina","serbia","bosnia","slovenia","macedonia","portugal","international","intl"]);
+const plWords = s => stripAcc(s).replace(/\(\s*\d+\s*\)/g, " ").replace(/\+/g, " plus ").replace(/([a-z])(\d)/g, "$1 $2").replace(/(\d)([a-z])/g, "$1 $2")
+  .split(/[^a-z0-9]+/).filter(w => w && !PL_GENERIC.has(w) && !PL_COUNTRY.has(w));
+async function loadCountryPl(code) {
+  if (CC_CACHE.has(code)) return CC_CACHE.get(code);
+  const p = (async () => {
+    try {
+      const res = await fetch(`${WORKER}/${code}.m3u8`);
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      const map = new Map(), map2 = new Map(), list = [];
+      for (const e of parseM3u(await res.text())) {
+        const stripped = e.name.replace(/^\s*[A-Za-z]{2,3}\s*[:|\-]\s*/, "");   // "ES: TVE La 1" / "UK| Sky Sports"
+        const keys = new Set([norm(e.name), norm(stripped)]);
+        const k2 = plWords(stripped).join(""); if (k2 && !map2.has(k2)) map2.set(k2, e);
+        let first = true;
+        for (const k of keys) if (k && !map.has(k)) { map.set(k, e); if (first) { list.push({e, w: new Set(plWords(stripped))}); first = false; } }
+      }
+      return {map, map2, list};
+    } catch (err) { return null; }
+  })();
+  CC_CACHE.set(code, p);
+  return p;
+}
+function plLookup(pl, chName) {
+  const k = norm(chName); if (!k) return null;
+  if (pl.map.has(k)) return pl.map.get(k);
+  const k2 = plWords(chName).join("");
+  if (k2 && pl.map2.has(k2)) return pl.map2.get(k2);
+  const lw = new Set(plWords(chName)); if (lw.size < 2) return null;
+  let best = null, bd = 1e9;
+  for (const {e, w} of pl.list) {
+    const sub = [...lw].every(x => w.has(x)), sup = w.size >= 2 && [...w].every(x => lw.has(x));   // um contém o outro, por palavras
+    if (!sub && !sup) continue;
+    const d = Math.abs(w.size - lw.size);
+    if (d < bd) { bd = d; best = e; }
+  }
+  return best;
+}
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+async function lstvGet(path) {
+  let last;
+  for (let i = 0; i < 2; i++) {
+    try {
+      const res = await fetch(PROXY + LSTV + path);
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      return await res.text();
+    } catch (e) { last = e; await sleep(1200); }
+  }
+  throw last;
+}
+const TEAM_ALIAS = {psg:"paris saint germain", "man utd":"manchester united", "man united":"manchester united", "man city":"manchester city",
+  spurs:"tottenham hotspur", inter:"internazionale", "atl madrid":"atletico madrid", "atletico de madrid":"atletico madrid", wolves:"wolverhampton",
+  "sporting cp":"sporting", "sporting lisboa":"sporting", "sl benfica":"benfica", "fc porto":"porto", "sc braga":"braga", "bayern munich":"bayern munchen", "bayern munique":"bayern munchen"};
+// tokens do nome + sigla (Paris Saint-Germain -> psg) + alias conhecidos
+const YOUTH_RE = /\b(sub[ -]?\d{2}|u[ -]?\d{2}|juniores|juvenis|iniciados|youth|reservas|women|feminino|feminina|ii)\b|\b[wb]$/;
+const isYouth = n => YOUTH_RE.test(stripAcc(n));
+const dropYouth = n => stripAcc(n).replace(/\b(sub[ -]?\d{2}|u[ -]?\d{2}|juniores|juvenis|iniciados|youth|reservas|women|feminino|feminina)\b/g, " ").replace(/\s+/g, " ").trim();
+function nameToks(n) {
+  const a = dropYouth(n), t = toks(TEAM_ALIAS[a] || a);
+  const words = a.split(/[^a-z0-9]+/).filter(Boolean);
+  if (words.length >= 3) t.add(words.map(w => w[0]).join(""));
+  if (words.length === 1 && words[0].length <= 4) t.add(words[0]);
+  const al = Object.entries(TEAM_ALIAS).find(([k, v]) => stripAcc(v) === a)?.[0];   // o contrário: nome completo -> sigla
+  if (al && !al.includes(" ")) t.add(al);
+  return t;
+}
+function parseLstvSchedule(html) {
+  const doc = new DOMParser().parseFromString(html, "text/html"), out = [], seen = new Set();
+  for (const a of doc.querySelectorAll('a[href*="/match/"]')) {
+    let href; try { href = new URL(a.getAttribute("href"), LSTV).pathname; } catch (e) { continue; }   // os links vêm absolutos (https://www.livesoccertv.com/match/...#id): fica só o caminho
+    if (seen.has(href)) continue;
+    const names = [];
+    const sl = href.match(/\/match\/([^/#?]+?)-vs-([^/#?]+?)(?:\/|#|\?|$)/i);   // o endereço tem sempre "equipa-a-vs-equipa-b"
+    if (sl) names.push([sl[1].replace(/-/g, " "), sl[2].replace(/-/g, " ")]);
+    const t = (a.getAttribute("title") || a.textContent || "").replace(/\s+/g, " ").trim();
+    const m = t.match(/^(.+?)\s+(?:vs\.?|v|x|-)\s+(.+)$/i);
+    if (m) names.push([m[1].trim(), m[2].trim()]);
+    if (!names.length) continue;
+    seen.add(href); out.push({href, names, home: names[0][0], away: names[0][1]});
+  }
+  return out;
+}
+function lstvScore(s, g) {
+  const H = nameToks(g.home), A = nameToks(g.away), gy = isYouth(g.home) || isYouth(g.away);
+  let best = 0;
+  for (const [x, y] of s.names) {
+    if ((isYouth(x) || isYouth(y)) !== gy) continue;   // sub-19 só com sub-19, séniores só com séniores
+    const X = nameToks(x), Y = nameToks(y);
+    for (const [p, q] of [[X, Y], [Y, X]]) {   // a ordem casa/fora pode vir trocada
+      const h = common(H, p), a = common(A, q);
+      if (h && a) best = Math.max(best, h + a);
+    }
+  }
+  return best;
+}
+function findLstvGame(list, g) {
+  let best = null, bs = 0;
+  for (const s of list) { const sc = lstvScore(s, g); if (sc > bs) { best = s; bs = sc; } }
+  return best;
+}
+function parseLstvMatch(html) {
+  const doc = new DOMParser().parseFromString(html, "text/html"), out = [];
+  for (const tr of doc.querySelectorAll("tr")) {
+    const links = [...tr.querySelectorAll('a[href*="/channels/"]')]; if (!links.length) continue;
+    const clone = tr.cloneNode(true); clone.querySelectorAll("a").forEach(a => a.remove());
+    const label = stripAcc(clone.textContent.replace(/\s+/g, " ").trim()), codes = new Set();
+    for (const [name, cs] of Object.entries(LSTV_COUNTRIES)) if (new RegExp("(^|[^a-z])" + name + "([^a-z]|$)").test(label)) cs.forEach(c => codes.add(c));
+    if (!codes.size) continue;
+    for (const a of links) { const ch = a.textContent.replace(/\s+/g, " ").trim(); if (ch) for (const code of codes) out.push({code, ch}); }
+  }
+  return out;
+}
+const EXPANDED = new Set();
+const INTL_RES = new Map();    // chave do jogo -> [{code, ch, name, spec, label}]
+const INTL_STARTED = new Set();
+const INTL = {done: 0, total: 0, note: "", running: false};
+const gKey = g => g.id || (g.day + "|" + g.match);
+const intlOf = g => INTL_RES.get(gKey(g)) || [];
+// cache por jogo (30 min). Só guarda resultados com fontes: um "vazio" pode ser de uma versão antiga ou de uma falha, por isso volta a ser procurado
+function intlLoadCache() {
+  try { localStorage.removeItem("jp-intl-v1"); } catch (e) {}
+  try {
+    const c = JSON.parse(localStorage.getItem("jp-intl-v2") || "{}");
+    for (const [k, v] of Object.entries(c)) if (Date.now() - v.t < 30 * 60000 && v.r.length) INTL_RES.set(k, v.r);
+  } catch (e) {}
+}
+function intlSaveCache() {
+  try {
+    const old = JSON.parse(localStorage.getItem("jp-intl-v2") || "{}"), out = {};
+    for (const [k, v] of INTL_RES) if (v.length) out[k] = old[k] && JSON.stringify(old[k].r) === JSON.stringify(v) ? old[k] : {t: Date.now(), r: v};
+    localStorage.setItem("jp-intl-v2", JSON.stringify(out));
+  } catch (e) {}
+}
+async function intlResolve(raw, miss) {
+  const out = [], seen = new Set();
+  for (const {code, ch} of raw) {
+    const m = await loadCountryPl(code); if (!m) continue;
+    const e = plLookup(m, ch); if (!e) { if (miss) miss.push(code + ": " + ch); continue; }
+    const name = norm(e.name), spec = `${code}:${name}`;
+    if (seen.has(spec)) continue; seen.add(spec);
+    out.push({code, ch, name: e.name, spec, label: CC_LABEL[code] || code.toUpperCase()});
+  }
+  return out;
+}
+async function startIntl(day) {
+  if (INTL_STARTED.has(day) || !DATA || !(DATA.days[day] || []).length) return;
+  INTL_STARTED.add(day);
+  intlLoadCache();
+  const now = Date.now();
+  const games = (DATA.days[day] || []).filter(g => g.channels.some(c => c.exact) && !isDone(g, now) && !INTL_RES.has(gKey(g)));
+  if (!games.length) { render(); return; }
+  INTL.total += games.length; INTL.running = true; render();
+  let sched = null, fails = 0, idx = 0, broken = false;
+  const ensureSched = async () => {
+    if (sched) return sched;
+    sched = (async () => {
+      const list = [];
+      for (const d of [day, addDays(day, 1)]) {
+        try { list.push(...parseLstvSchedule(await lstvGet(`/pt/schedules/${d}/`))); } catch (e) { if (d === day) throw e; }
+      }
+      return list;
+    })();
+    return sched;
+  };
+  const one = async g => {
+    const list = await ensureSched();
+    const s = findLstvGame(list, g);
+    if (!s) { INTL_RES.set(gKey(g), []); return; }
+    const path = s.href.startsWith("/pt/") ? s.href : s.href.startsWith("/") ? "/pt" + s.href : "/pt/" + s.href;
+    let html;
+    try { html = await lstvGet(path); } catch (e) { html = await lstvGet(path.replace(/^\/pt/, "")); }
+    INTL_RES.set(gKey(g), await intlResolve(parseLstvMatch(html)));
+  };
+  const worker = async () => {
+    while (!broken && idx < games.length) {
+      const g = games[idx++];
+      try { await one(g); fails = 0; }
+      catch (e) { if (++fails >= 3) { broken = true; INTL.note = "Fontes internacionais indisponíveis (" + e.message + ")."; } }
+      INTL.done++; render(); await sleep(400);
+    }
+  };
+  try { await Promise.all([worker(), worker()]); } catch (e) { INTL.note = "Fontes internacionais: " + e.message; }
+  INTL.running = false; intlSaveCache(); render();
+}
+async function debugIntl() {   // ?debug=intl : mostra o que o calendário do LiveSoccerTV traz e que jogos ficaram sem par
+  const out = {};
+  try {
+    DATA = await load();
+    const html = await lstvGet(`/pt/schedules/${TODAY}/`), list = parseLstvSchedule(html);
+    out.scheduleBytes = html.length; out.scheduleGames = list.length; out.scheduleSample = list.slice(0, 15).map(x => x.href + " | " + x.names.map(n => n.join(" x ")).join(" / "));
+    const games = (DATA.days[TODAY] || []);
+    out.games = games.map(g => { const s = findLstvGame(list, g); return g.match + " -> " + (s ? s.href : "SEM PAR"); });
+    // detalhe de 3 jogos: o que a página do jogo traz e o que a playlist tem
+    out.detalhe = [];
+    const q = (params.get("q") || "").toLowerCase();   // ?debug=intl&q=roma : detalhe só dos jogos com esse texto
+    for (const g of games.filter(g => !isYouth(g.home) && !isYouth(g.away) && (!q || g.match.toLowerCase().includes(q))).slice(0, q ? 5 : 3)) {
+      const s = findLstvGame(list, g), d = {jogo: g.match, pagina: s && s.href};
+      if (s) try {
+        const raw = parseLstvMatch(await lstvGet(s.href));
+        d.canaisPorPais = {}; for (const r of raw) (d.canaisPorPais[r.code] = d.canaisPorPais[r.code] || []).push(r.ch);
+        d.naoEncontradosNaPlaylist = []; d.resolvidos = (await intlResolve(raw, d.naoEncontradosNaPlaylist)).map(x => x.label + " " + x.ch + " -> " + x.spec);
+      } catch (e) { d.erro = e.message; }
+      out.detalhe.push(d);
+    }
+    out.playlists = {};
+    for (const code of [...new Set(Object.values(LSTV_COUNTRIES).flat())]) {
+      const pl = await loadCountryPl(code);
+      out.playlists[code] = pl ? pl.list.length + " canais, ex.: " + pl.list.slice(0, 8).map(x => x.e.name).join(" | ") : "FALHOU";
+    }
+  } catch (e) { out.error = e.message; }
+  document.body.innerHTML = "<pre style='white-space:pre-wrap;margin:0'></pre>";
+  document.querySelector("pre").textContent = JSON.stringify(out, null, 2);
+}
+function maybeStartIntl() { if (params.has("debug") || !DATA) return; setTimeout(() => startIntl(DAY[ACTIVE]), 1500); }
+
+/* ---------- ecrã ---------- */
+const esc = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+const $ = id => document.getElementById(id);
+let DATA = null, ACTIVE = "today";
+const DAY = {today: TODAY, tomorrow: TOMORROW};
+const isLive = (g, now) => g.sc ? g.sc.state === "live" : g.start <= now && now < g.start + GAME_MINUTES * 60000;
+const isDone = (g, now) => g.sc ? g.sc.state === "done" : now >= g.start + GAME_MINUTES * 60000;
+
+function chipHtml(c, g) {
+  if (c.exact && c.logo)   // logótipo como no Dia de Jogo; nos DAZN o número vem ao lado
+  {
+    const key = PLAYLIST_OK ? channelKey(c.name) : null, n = key ? streamsFor(c.name).length : 0;
+    const inner = `<img src="${esc(c.logo)}" alt="${esc(c.name)}" data-name="${esc(c.name)}" loading="lazy" referrerpolicy="no-referrer">${c.num ? `<b>${esc(c.num)}</b>` : ""}`;
+    const cls = `cl${c.num ? " q" : ""}`, st = `background:${esc(c.bg)}`;
+    if (key) return `<a class="${cls}" style="${st}" href="${LIVE_PAGE}" data-k="${esc(gKey(g))}" data-s="${esc(key)}" title="▶ ${esc(c.name)} (${n > 1 ? n + " fontes" : "1 fonte"})">${inner}</a>`;
+    return `<span class="${cls}${PLAYLIST_OK ? " nostream" : ""}" style="${st}" title="${esc(c.name)}${PLAYLIST_OK ? " — sem stream na playlist" : ""}">${inner}</span>`;
+  }
+  return c.exact
+    ? `<span class="ch">${esc(c.name)}</span>`
+    : `<span class="ch approx" title="${esc(c.hint || "Só o operador; canal por confirmar")}">${esc(c.name)} ?</span>`;
+}
+function gameHtml(g, now) {
+  const live = isLive(g, now), done = isDone(g, now);
+  const name = g.url ? `<a href="${esc(g.url)}" target="_blank" rel="noopener">${esc(g.match)}</a>` : esc(g.match);
+  const chips = done ? ""      // jogo acabado: sem canal (o "TERMINADO" vai junto ao nome)
+    : g.channels.length ? g.channels.map(c => chipHtml(c, g)).join("") : '<span class="ch none">sem canal indicado</span>';
+  const more = done ? [] : intlOf(g), open = more.length && EXPANDED.has(gKey(g));
+  const btn = more.length ? `<button class="more${open ? " open" : ""}" data-k="${esc(gKey(g))}" title="Mais Canais" aria-expanded="${!!open}">▼</button>` : done ? "" : '<span class="more ph"></span>';   // sem alternativas: reserva o espaço da seta para os logos ficarem alinhados
+  const panel = open ? `<div class="mp"><span class="lbl">Mais canais (LiveSoccerTV)</span>${more.map(x => `<a class="ch intl" href="${LIVE_PAGE}" data-k="${esc(gKey(g))}" data-s="${esc(x.spec)}" title="▶ ${esc(x.ch)} — ${esc(x.label)}">${esc(x.label)} · ${esc(x.ch)}</a>`).join("")}</div>` : "";
+  const crest = c => c.img
+    ? `<img class="cr" src="${esc(c.img)}" alt="" data-ini="${esc(c.ini)}" loading="lazy" referrerpolicy="no-referrer">`
+    : `<span class="cr ini">${esc(c.ini || "?")}</span>`;
+  return `<div class="m${live ? " live" : ""}${done ? " done" : ""}"><span class="t">${esc(g.time)}</span>
+    <span class="e">${crest(g.crests[0])}<div class="vs-slash"><span>VS</span></div>${crest(g.crests[1])}</span>
+    <span class="i">${name}${g.sc ? `<span class="sc">${esc(g.sc.hs)} - ${esc(g.sc.as)}</span>` : ""}${live ? '<span class="lv">● EM DIRETO</span>' : done ? '<span class="lv">● TERMINADO</span>' : ""}<small>${esc(g.competition)}${g.round ? " · " + esc(g.round) : ""}</small></span>
+    <span class="c">${chips}${btn}</span>${panel}</div>`;
+}
+
+function render() {
+  updateLive();
+  for (const k of Object.keys(DAY)) $("tab-" + k).classList.toggle("on", k === ACTIVE);
+  if (!DATA) return;
+  const now = Date.now(), all = DATA.days[DAY[ACTIVE]] || [];
+  const list = all.filter(g => g.channels.some(c => c.exact));   // só jogos com canal confirmado
+  const hidden = all.length - list.length;
+  const mine = list.filter(g => g.pt), others = list.filter(g => !g.pt);
+  $("out").innerHTML =
+    `<div class="sub">Equipas portuguesas</div>` + (mine.length ? mine.map(g => gameHtml(g, now)).join("") : "<p>Sem jogos.</p>") +
+    `<div class="sub">Outros jogos em canais portugueses</div>` + (others.length ? others.map(g => gameHtml(g, now)).join("") : "<p>Sem jogos.</p>");
+  $("note").textContent = `${mine.length} jogo(s) com equipas portuguesas · ${others.length} outro(s)` +
+    (hidden ? ` · ${hidden} escondido(s) sem canal confirmado` : "") +
+    (SC_ERR ? " · resultados indisponíveis" : "") +
+    (INTL.running ? ` · a procurar fontes internacionais ${INTL.done}/${INTL.total}…` : "");
+  let warn = "";
+  if (!DATA.rows) warn = "Não foi lido nenhum jogo: a estrutura da página mudou. Abre com ?debug=1.";
+  else if (DATA.pageToday !== TODAY) warn = `A página do Dia de Jogo mostra o dia ${DATA.pageToday}, não ${TODAY}.`;
+  $("warn").textContent = warn || INTL.note;
+}
+$("out").addEventListener("error", e => {
+  const im = e.target;
+  if (im.tagName === "IMG" && im.closest(".cl")) {   // logótipo do canal não carregou: volta ao texto
+    const s = document.createElement("span"); s.className = "ch"; s.textContent = im.dataset.name || "";
+    im.closest(".cl").replaceWith(s); return;
+  }
+  if (im.tagName !== "IMG" || !im.classList.contains("cr")) return;
+  const s = document.createElement("span");
+  s.className = "cr ini"; s.textContent = im.dataset.ini || "?";
+  im.replaceWith(s);
+}, true);
+/* ---------- player em sobreposição (iframe) ---------- */
+function openPlayer(url, title) {
+  $("pvt").textContent = title || "";
+  try { $("pvf").contentWindow.location.replace(url); } catch (e) { $("pvf").src = url; }   // replace: não acrescenta entradas ao histórico
+  if (!(history.state && history.state.pv)) history.pushState({pv: 1}, "");   // o botão "voltar" (Android, browser) passa a fechar o player
+  $("pv").hidden = false;
+  document.body.style.overflow = "hidden";
+  $("pvf").focus();
+}
+function closePlayer() { if (history.state && history.state.pv) history.back(); else hidePlayer(); }   // o histórico fecha-o via "popstate"
+window.addEventListener("popstate", () => { if (!$("pv").hidden) hidePlayer(); });
+function hidePlayer() {
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  $("pv").hidden = true; $("pv").classList.remove("full");
+  try { $("pvf").contentWindow.location.replace("about:blank"); } catch (e) { $("pvf").src = "about:blank"; }   // pára a reprodução
+  $("pvx").textContent = "Expandir";
+  document.body.style.overflow = "";
+}
+function toggleExpand() {
+  const pv = $("pv");
+  if (document.fullscreenElement === pv || pv.classList.contains("full")) {
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    pv.classList.remove("full"); $("pvx").textContent = "Expandir";
+  } else if (pv.requestFullscreen) pv.requestFullscreen().catch(() => { pv.classList.add("full"); $("pvx").textContent = "Reduzir"; });
+  else { pv.classList.add("full"); $("pvx").textContent = "Reduzir"; }   // sem ecrã inteiro (ex.: iPhone): ocupa a janela toda
+}
+document.addEventListener("fullscreenchange", () => { if (!$("pv").hidden) $("pvx").textContent = document.fullscreenElement === $("pv") ? "Reduzir" : ($("pv").classList.contains("full") ? "Reduzir" : "Expandir"); });
+$("pvx").onclick = toggleExpand;
+$("pvc").onclick = closePlayer;
+document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("pv").hidden && !document.fullscreenElement) closePlayer(); });
+// clicar num canal abre o player por cima desta página (a página não recarrega ao voltar); Ctrl/Cmd/Shift/botão do meio continuam a abrir noutro separador
+// clicar num canal abre o livenowplayer com o jogo e todos os canais dele, a começar neste. Clique normal: por cima desta página;
+// Ctrl/Cmd/Shift/Alt ou botão do meio: separador novo. (O endereço real é montado no clique, o href é só o destino por defeito.)
+function openChannel(a, newTab) {
+  const g = a.dataset.k && findGameByKey(a.dataset.k), entry = g && gameEntry(g);
+  if (!entry) return;   // sem dados do jogo (ou sem canais com stream): nada para abrir
+  const w = newTab ? window.open("", "_blank") : null;   // abre já, dentro do clique, senão o browser bloqueia o pop-up
+  encodePayload({v: 1, n: 1, g: [entry], f: a.dataset.s}).then(d => {
+    const url = `${LIVE_PAGE}#d=${d}`;
+    if (!newTab) openPlayer(url, g.match); else if (w) w.location.href = url; else window.open(url, "_blank");
+  });
+}
+$("out").addEventListener("click", e => {
+  const a = e.target.closest("a[data-k][data-s]"); if (!a || e.button !== 0) return;
+  e.preventDefault(); openChannel(a, e.ctrlKey || e.metaKey || e.shiftKey || e.altKey);
+});
+$("out").addEventListener("auxclick", e => {
+  const a = e.target.closest("a[data-k][data-s]"); if (!a || e.button !== 1) return;
+  e.preventDefault(); openChannel(a, true);
+});
+$("out").addEventListener("click", e => {
+  const b = e.target.closest(".more"); if (!b) return;
+  const k = b.dataset.k; EXPANDED.has(k) ? EXPANDED.delete(k) : EXPANDED.add(k); render();
+});
+$("liveall").onclick = openAllLive;
+for (const k of Object.keys(DAY)) $("tab-" + k).onclick = () => { ACTIVE = k; if (k === "tomorrow") loadTomorrow(); render(); maybeStartIntl(); };
+
+async function refresh() {
+  try { DATA = await load(); } catch (e) { $("out").textContent = ""; $("warn").textContent = "Erro ao carregar: " + e.message; return; }
+  if (params.has("debug") || params.get("format") === "json") {
+    if (params.has("debug")) await loadScores();
+    const out = params.has("debug")
+      ? {url: PAGE, http: DATA.http, bytes: DATA.bytes, rows: DATA.rows, skipped: DATA.skipped, pageToday: DATA.pageToday,
+         perDay: Object.fromEntries(Object.entries(DATA.days).map(([d, l]) => [d, l.length])), firstRowHtml: DATA.firstRow, first: (DATA.days[TODAY] || []).slice(0, 3),
+         scores: {...SC_INFO, error: SC_ERR || undefined, matched: (DATA.days[TODAY] || []).filter(g => g.sc).length, firstGames: (SC?.games || []).slice(0, 4)}}
+      : DATA.days;
+    document.body.innerHTML = "<pre style='white-space:pre-wrap;margin:0'></pre>";
+    document.querySelector("pre").textContent = JSON.stringify(out, null, 2);
+    return;
+  }
+  applyScores();
+  render();
+  setTimeout(loadTomorrow, 300);   // depois de hoje estar pintado
+  maybeStartIntl();                // e só depois a pesquisa de fontes internacionais
+}
+(() => {   // visita repetida: mostra já a última página guardada (só se for de hoje) enquanto a nova carrega
+  const c = cachedHtml();
+  if (!c || params.has("debug")) return;
+  const r = parseDiaDeJogo(c, new Set([TODAY]));
+  if (r.pageToday !== TODAY || !r.rows) return;
+  RAW = c; DATA = {...r, http: 0, bytes: c.length}; applyScores(); render();
+})();
+if (params.get("debug") === "intl") debugIntl(); else {
+refresh();
+if (!params.has("debug")) loadPlaylist();   // em paralelo com o resto
+(() => {
+  if (params.has("debug")) return;
+  loadScores();   // em paralelo com o Dia de Jogo, não depois
+  const delay = () => { const now = Date.now(); return (DATA?.days[TODAY] || []).some(g => !isDone(g, now) && g.start <= now + 5 * 60000) ? 60000 : 5 * 60000; };
+  (function loop() { setTimeout(async () => { if (!document.hidden) await loadScores(); loop(); }, delay()); })();
+})();
+setInterval(() => { if (!params.has("debug")) refresh(); }, 10 * 60000);   // volta a ler a página de 10 em 10 minutos
+setInterval(render, 60000);                                                  // atualiza "em direto"
+}
+</script>
+</body></html>
