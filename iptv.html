@@ -64,12 +64,13 @@
   <label>Playlist URL (.m3u / .m3u8)
     <input id="url" type="url" placeholder="https://example.com/my-private-list.m3u8"></label>
   <label>EPG URL, XMLTV (.xml or .xml.gz, optional)
-    <input id="epg" type="url" placeholder="https://example.com/epg.xml"></label>
+    <input id="epg" type="url" placeholder="https://example.com/epg.xml.gz"></label>
   <label>Stream Referer (optional)
     <input id="referer" type="text" placeholder="https://provider.example/"></label>
   <label>Stream User-Agent (optional)
     <input id="ua" type="text" placeholder="VLC/3.0.20"></label>
   <button id="save">Save and load</button>
+  <button id="epgRefresh">Refresh guide now</button>
   <p style="color:var(--mut)">Saved on this device only, never in the uploaded files.</p>
   <p id="ver"></p>
 </section>
@@ -165,22 +166,46 @@ async function parseXmltv(buf, lo, hi, want, slow) {
     if (!s || !e || e < lo || s > hi) continue;
     let l = prog.get(a.channel); if (!l) prog.set(a.channel, l = []);
     const t = titleRe.exec(m[2]), d = descRe.exec(m[2]);
-    l.push([s, e, t ? dec(t[1]) : '', d ? dec(d[1]) : '']);
+    l.push([s, e, t ? dec(t[1]) : '', d ? dec(d[1]).slice(0, 300) : '']);
   }
   for (const l of prog.values()) l.sort((x, y) => x[0] - y[0]);
   return { ids, names, prog: [...prog] };
 }
 
+/* Worker entry. Given {url} it downloads the guide itself (plain fetch, off the page thread);
+   given {buf} it parses a buffer the page already has. Reports {netFail} when the direct
+   download is not possible (CORS, network, HTTP error) so the page can use the mHub bridge. */
+function epgWorkerMain() {
+  self.onmessage = async e => {
+    const d = e.data;
+    try {
+      let buf = d.buf, tF = 0;
+      if (d.url) {
+        const t0 = performance.now();
+        try {
+          const res = await fetch(d.url, { credentials: 'omit' });
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          buf = await res.arrayBuffer();
+        } catch (err) { self.postMessage({ netFail: String((err && err.message) || err) }); return; }
+        tF = performance.now() - t0;
+      }
+      const t1 = performance.now();
+      const data = await parseXmltv(buf, d.lo, d.hi, d.want, false);
+      self.postMessage({ data, tFetch: tF, tParse: performance.now() - t1, size: buf.byteLength });
+    } catch (err) { self.postMessage({ err: String((err && err.message) || err) }); }
+  };
+}
+
 (async () => {
   // Bump this on every change so you can verify a new deploy is live (shown in Settings).
-  const VERSION = '1.5.0 \u00b7 2026-12-12';
+  const VERSION = '1.6.0 \u00b7 2026-12-12';
 
   const $ = s => document.querySelector(s);
   $('#ver').textContent = 'Version ' + VERSION;
   const hosted = await mhub.ready;
   const parse = (s, d) => { try { return JSON.parse(s) ?? d; } catch (e) { return d; } };
 
-  // Storage: mhub.storage inside the app, localStorage otherwise.
+  // Small settings storage: mhub.storage inside the app, localStorage otherwise.
   const kv = {
     async get(k) {
       if (hosted && mhub.storage) { try { return await mhub.storage.get(k); } catch (e) {} }
@@ -192,6 +217,35 @@ async function parseXmltv(buf, lo, hi, want, slow) {
     }
   };
 
+  // Big data (the parsed guide) goes to IndexedDB; any failure just means no cache.
+  function idbOpen() {
+    return new Promise((res, rej) => {
+      const r = indexedDB.open('private-iptv', 1);
+      r.onupgradeneeded = () => r.result.createObjectStore('kv');
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => rej(r.error);
+    });
+  }
+  async function idbGet(k) {
+    try {
+      const db = await idbOpen();
+      return await new Promise((res, rej) => {
+        const q = db.transaction('kv').objectStore('kv').get(k);
+        q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error);
+      });
+    } catch (e) { return undefined; }
+  }
+  async function idbSet(k, v) {
+    try {
+      const db = await idbOpen();
+      await new Promise((res, rej) => {
+        const t = db.transaction('kv', 'readwrite');
+        t.objectStore('kv').put(v, k);
+        t.oncomplete = res; t.onerror = () => rej(t.error);
+      });
+    } catch (e) {}
+  }
+
   let cfg = parse(await kv.get('cfg'), {});
   const favs = new Set(parse(await kv.get('favs'), []));
   let channels = [], view = [], group = '', query = '', limit = 200;
@@ -201,7 +255,7 @@ async function parseXmltv(buf, lo, hi, want, slow) {
   let epg = new Map();            // xmltv channel id -> [{start,end,title,desc}]
   let epgNames = new Map();       // normalized name -> xmltv channel id
   let epgIds = new Map();         // lowercase xmltv id -> xmltv channel id
-  let epgNote = '', epgToken = 0, epgWorker = null, epgMode = '', scope = 'now', nowEls = [];
+  let epgNote = '', epgToken = 0, epgWorker = null, scope = 'now', nowEls = [];
   const main = $('#main'), setup = $('#setup'), player = $('#player'), video = $('#video');
   const FAV = '\u2605';
 
@@ -209,6 +263,8 @@ async function parseXmltv(buf, lo, hi, want, slow) {
   const fmt = t => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   const norm = s => (s || '').toLowerCase().replace(/\b(hd|fhd|uhd|sd|4k)\b/g, '').replace(/[^a-z0-9]/g, '');
   const secs = ms => (ms / 1000).toFixed(1) + 's';
+  const ago = ms => ms < 90e3 ? 'just now' : ms < 3600e3 ? Math.round(ms / 60000) + ' min' : (ms / 3600e3).toFixed(1) + ' h';
+  const hash = s => { let h = 5381; for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0; return h; };
   function nowOf(c, t = Date.now()) {
     const l = c.epgId && epg.get(c.epgId);
     if (!l) return null;
@@ -232,76 +288,112 @@ async function parseXmltv(buf, lo, hi, want, slow) {
     $('#status').textContent = view.length + ' of ' + channels.length + ' channels' + epgNote;
   }
 
-  // Runs parseXmltv in a Web Worker (page stays responsive); main-thread fallback if no worker.
-  function runParse(buf, lo, hi, want) {
+  // Turns a parse result into the lookup tables and matches channels to guide entries.
+  function applyEpg(r) {
+    const names = new Map(), ids = new Map(), prog = new Map();
+    for (const id of r.ids) { ids.set(id.toLowerCase(), id); if (norm(id)) names.set(norm(id), id); }
+    for (const [n, id] of r.names) if (norm(n)) names.set(norm(n), id);
+    for (const [id, a] of r.prog) prog.set(id, a.map(x => ({ start: x[0], end: x[1], title: x[2], desc: x[3] })));
+    epg = prog; epgNames = names; epgIds = ids;
+    let matched = 0;
+    for (const c of channels) {
+      let id = c.tvgId ? epgIds.get(c.tvgId.toLowerCase()) : null;
+      if (!id) id = epgNames.get(norm(c.name));
+      c.epgId = id && epg.has(id) ? id : null;
+      if (c.epgId) matched++;
+    }
+    return matched;
+  }
+
+  // Runs the worker with one message; resolves {noWorker:true} if workers are unavailable.
+  function runWorker(msg) {
     return new Promise((resolve, reject) => {
-      const fallback = () => {
-        epgMode = 'main thread, worker unavailable';
-        parseXmltv(buf, lo, hi, want, true).then(resolve, reject);
-      };
       let w;
       try {
-        const src = 'const parseXmltv=' + parseXmltv.toString() +
-          ';self.onmessage=async e=>{try{self.postMessage({ok:await parseXmltv(e.data.buf,e.data.lo,e.data.hi,e.data.want,false)})}' +
-          'catch(err){self.postMessage({err:String(err&&err.message||err)})}};';
+        const src = 'const parseXmltv=' + parseXmltv.toString() + ';(' + epgWorkerMain.toString() + ')();';
         w = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
-      } catch (e) { fallback(); return; }
+      } catch (e) { resolve({ noWorker: true }); return; }
       epgWorker = w;
       w.onmessage = m => {
         w.terminate(); if (epgWorker === w) epgWorker = null;
-        if (m.data.err) reject(new Error(m.data.err));
-        else { epgMode = 'worker'; resolve(m.data.ok); }
+        m.data.err ? reject(new Error(m.data.err)) : resolve(m.data);
       };
-      w.onerror = () => { // worker blocked or crashed: parse here instead (yielding to the UI)
-        w.terminate(); if (epgWorker === w) epgWorker = null;
-        fallback();
-      };
-      w.postMessage({ buf, lo, hi, want }); // copied, not transferred, so the fallback still has it
+      w.onerror = () => { w.terminate(); if (epgWorker === w) epgWorker = null; resolve({ noWorker: true }); };
+      w.postMessage(msg);
     });
   }
 
-  async function loadEpg() {
+  // force=true skips the "saved guide is fresh enough" shortcut.
+  async function loadEpg(force) {
     const my = ++epgToken;
     if (epgWorker) { epgWorker.terminate(); epgWorker = null; }
     const url = cfg.epg || playlistEpg;
     if (!url) { epg = new Map(); epgNote = ''; updateScope(); updateNowEls(); setStatus(); return; }
-    epgNote = ' \u00b7 EPG downloading\u2026'; setStatus();
+
+    const want = {
+      ids: [...new Set(channels.map(c => c.tvgId.toLowerCase()).filter(Boolean))],
+      names: [...new Set(channels.map(c => norm(c.name)).filter(Boolean))]
+    };
+    const sig = want.ids.length + ':' + want.names.length + ':' + hash(want.ids.join('|') + '#' + want.names.join('|'));
+
+    // 1) Show the saved guide immediately if there is one.
+    let hadCache = false;
+    const cached = await idbGet('epg');
+    if (my !== epgToken) return;
+    if (cached && cached.url === url && cached.data) {
+      hadCache = true;
+      const age = Date.now() - cached.at;
+      const matched = applyEpg(cached.data);
+      const fresh = !force && cached.sig === sig && age < 6 * 3600e3;
+      epgNote = ' \u00b7 EPG: ' + matched + ' of ' + channels.length + ' channels matched (saved ' + ago(age) + ' ago)' +
+        (fresh ? '' : ' \u00b7 refreshing\u2026');
+      updateScope();
+      if (query.trim()) render(); else { updateNowEls(); setStatus(); }
+      if (fresh) return;
+    } else {
+      epgNote = ' \u00b7 EPG downloading\u2026'; setStatus();
+    }
+
+    // 2) Download + parse.
     try {
-      const t0 = performance.now();
-      const res = await mhub.fetch(url);
-      if (!res.ok) throw new Error('EPG HTTP ' + res.status);
-      const buf = await res.arrayBuffer();
-      const t1 = performance.now();
-      if (my !== epgToken) return; // a newer load started
-      epgNote = ' \u00b7 EPG processing\u2026'; setStatus();
-      const want = {
-        ids: [...new Set(channels.map(c => c.tvgId.toLowerCase()).filter(Boolean))],
-        names: [...new Set(channels.map(c => norm(c.name)).filter(Boolean))]
-      };
-      const now = Date.now();
-      const r = await runParse(buf, now - 2 * 3600e3, now + 48 * 3600e3, want);
-      const t2 = performance.now();
+      const absUrl = new URL(url, location.href).href;
+      const now = Date.now(), lo = now - 2 * 3600e3, hi = now + 48 * 3600e3;
+      let r, mode, tDl, tParse, size;
+
+      // Preferred: the worker downloads and parses on its own (needs CORS on the EPG server).
+      let w = await runWorker({ url: absUrl, lo, hi, want });
       if (my !== epgToken) return;
-      const names = new Map(), ids = new Map(), prog = new Map();
-      for (const id of r.ids) { ids.set(id.toLowerCase(), id); if (norm(id)) names.set(norm(id), id); }
-      for (const [n, id] of r.names) if (norm(n)) names.set(norm(n), id);
-      for (const [id, a] of r.prog) prog.set(id, a.map(x => ({ start: x[0], end: x[1], title: x[2], desc: x[3] })));
-      epg = prog; epgNames = names; epgIds = ids;
-      let matched = 0;
-      for (const c of channels) {
-        let id = c.tvgId ? epgIds.get(c.tvgId.toLowerCase()) : null;
-        if (!id) id = epgNames.get(norm(c.name));
-        c.epgId = id && epg.has(id) ? id : null;
-        if (c.epgId) matched++;
+      if (w.data) {
+        r = w.data; mode = 'direct fetch in worker'; tDl = w.tFetch; tParse = w.tParse; size = w.size;
+      } else {
+        // Fallback: download through the mHub bridge (blocks the page while it transfers),
+        // then parse in the worker.
+        const t0 = performance.now();
+        const res = await mhub.fetch(url);
+        if (!res.ok) throw new Error('EPG HTTP ' + res.status);
+        const buf = await res.arrayBuffer();
+        tDl = performance.now() - t0; size = buf.byteLength;
+        if (my !== epgToken) return;
+        epgNote = ' \u00b7 EPG processing\u2026'; setStatus();
+        const t1 = performance.now();
+        w = await runWorker({ buf, lo, hi, want });
+        if (my !== epgToken) return;
+        if (w.data) { r = w.data; mode = 'bridge download, worker parse'; }
+        else { r = await parseXmltv(buf, lo, hi, want, true); mode = 'bridge download, main thread parse (no worker)'; }
+        tParse = performance.now() - t1;
       }
+      if (my !== epgToken) return;
+
+      const matched = applyEpg(r);
       epgNote = ' \u00b7 EPG: ' + matched + ' of ' + channels.length + ' channels matched' +
         (matched ? '' : ' (check tvg-id or channel names)') +
-        ' \u00b7 ' + (buf.byteLength / 1048576).toFixed(1) + ' MB' +
-        ' \u00b7 download ' + secs(t1 - t0) + ', parse ' + secs(t2 - t1) + ' (' + epgMode + ')';
+        ' \u00b7 ' + (size / 1048576).toFixed(1) + ' MB' +
+        ' \u00b7 download ' + secs(tDl) + ', parse ' + secs(tParse) + ' (' + mode + ')';
+      idbSet('epg', { url, sig, at: Date.now(), data: r }); // saved for next time
     } catch (e) {
       if (my !== epgToken) return;
-      epg = new Map();
-      epgNote = ' \u00b7 EPG failed: ' + explain(e);
+      if (!hadCache) epg = new Map();
+      epgNote = ' \u00b7 EPG ' + (hadCache ? 'refresh ' : '') + 'failed: ' + explain(e) + (hadCache ? ' (using saved guide)' : '');
     }
     updateScope();
     if (query.trim()) render(); else { updateNowEls(); setStatus(); }
@@ -374,7 +466,7 @@ async function parseXmltv(buf, lo, hi, want, slow) {
       group = ''; query = ''; $('#q').value = ''; limit = 200;
       renderGroups(); render();
       const first = $('.ch'); if (first) first.focus();
-      loadEpg(); // in the background
+      loadEpg(); // in the background; uses the saved guide when it is fresh
     } catch (e) {
       channels = [];
       $('#status').textContent = 'Could not load playlist: ' + explain(e);
@@ -575,14 +667,18 @@ async function parseXmltv(buf, lo, hi, want, slow) {
     await kv.set('cfg', JSON.stringify(cfg));
     load();
   };
+  $('#epgRefresh').onclick = () => {
+    if (channels.length) { showMain(); loadEpg(true); } else load();
+  };
   if (hosted) mhub.setSearch({
     placeholder: 'Search channels or what\u2019s on now',
     onQuery: q => { query = q; $('#q').value = q; limit = 200; render(); }
   });
 
-  // Keep "now" labels and the player title current; refresh the EPG every 6 hours.
+  // Keep "now" labels and the player title current; refresh the guide every 6 hours
+  // (not while a channel is open).
   setInterval(() => { updateNowEls(); if (active) updateTitle(active.c); }, 60000);
-  setInterval(() => { if (channels.length) loadEpg(); }, 6 * 3600e3);
+  setInterval(() => { if (channels.length && player.hidden) loadEpg(true); }, 6 * 3600e3);
 
   // D-pad: arrow keys move focus spatially; Back closes the player or settings.
   addEventListener('keydown', e => {
