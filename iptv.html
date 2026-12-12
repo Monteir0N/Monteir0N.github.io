@@ -35,6 +35,9 @@
   .bar{position:absolute;left:0;right:0;top:0;display:flex;gap:8px;align-items:center;padding:12px;background:linear-gradient(#000c,#0000)}
   .bar b{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   #msg{color:#ffd479;max-width:40%}
+  /* Native host player draws the picture behind the page: page must be transparent. */
+  html.native,html.native body,html.native #player{background:transparent!important}
+  html.native #video{visibility:hidden}
 </style>
 </head>
 <body>
@@ -95,6 +98,7 @@
   const favs = new Set(parse(await kv.get('favs'), []));
   let channels = [], view = [], group = '', query = '', limit = 200;
   let cur = -1, hls = null, stream = null, token = 0, active = null, lastFocus = null;
+  let sid = null; // session id of the host's native video player
   const main = $('#main'), setup = $('#setup'), player = $('#player'), video = $('#video');
   const FAV = '\u2605';
 
@@ -224,6 +228,8 @@
     video.pause(); video.removeAttribute('src'); video.load();
     if (stream && hosted) { try { mhub.closeStream(stream.url); } catch (e) {} }
     stream = null;
+    if (sid) { try { mhub.video.close(sid); } catch (e) {} sid = null; }
+    document.documentElement.classList.remove('native');
   }
   async function play(c) {
     lastFocus = document.activeElement;
@@ -243,6 +249,17 @@
     if (cfg.ua && !headers['User-Agent']) headers['User-Agent'] = cfg.ua;
     active = { c, headers };
     setMsg('Loading\u2026');
+
+    // Preferred path: the host's native player plays the stream behind the page
+    // (no hls.js, no proxy, headers sent natively).
+    if (hosted && mhub.capabilities.includes('video')) {
+      sid = 'v' + Date.now();
+      main.hidden = true;
+      mhub.video.open({ sid, url: c.url, headers, isLive: true, title: c.name, poster: c.logo || undefined });
+      return;
+    }
+
+    // Fallback: hls.js through the host's stream proxy.
     try {
       const s = hosted
         ? await mhub.openStream({ url: c.url, headers: Object.keys(headers).length ? headers : undefined, cors: true })
@@ -262,7 +279,11 @@
       };
       hls = new Hls(conf);
       hls.on(Hls.Events.MANIFEST_PARSED, () => video.play().catch(() => {}));
-      hls.on(Hls.Events.ERROR, (_, d) => { if (d.fatal && my === token) fail(new Error(d.details)); });
+      hls.on(Hls.Events.ERROR, (_, d) => {
+        if (!d.fatal || my !== token) return;
+        let host = ''; try { host = new URL(d.frag.url, location.href).host; } catch (e) {}
+        fail(new Error(d.details + (d.response ? ' HTTP ' + d.response.code : '') + (host ? ' @' + host : '')));
+      });
       hls.loadSource(s.base ? c.url : s.url);
       hls.attachMedia(video);
     } else {
@@ -271,7 +292,7 @@
   }
   function fail(e) {
     const a = active; if (!a) return;
-    // Fallback: hand the stream to the host's native player if it has one.
+    // Last resort: hand the stream to the host's own player if it has one.
     if (hosted && mhub.capabilities.includes('player') &&
         mhub.openPlayer({ url: a.c.url, headers: a.headers, name: a.c.name, logo: a.c.logo })) {
       closePlayer(); return;
@@ -280,6 +301,7 @@
   }
   function closePlayer() {
     stop(); active = null; setMsg('');
+    if (setup.hidden) main.hidden = false;
     player.hidden = true;
     if (hosted) mhub.setImmersive(false);
     updateDepth();
@@ -293,6 +315,16 @@
   }
   video.onplaying = () => setMsg('');
   video.onerror = () => { if (video.getAttribute('src')) fail(new Error('Media error')); };
+
+  // Events from the host's native player.
+  addEventListener('mhubupdate', e => {
+    const d = e.detail;
+    if (d.kind !== 'video' || d.sid !== sid) return;
+    if (d.ev === 'frame') { document.documentElement.classList.add('native'); setMsg(''); }
+    else if (d.ev === 'playing') setMsg('');
+    else if (d.ev === 'waiting') setMsg('Loading\u2026');
+    else if (d.ev === 'error') setMsg('Playback failed: ' + (d.message || 'unknown error'));
+  });
 
   // ---------- Controls ----------
   $('#prev').onclick = () => zap(-1);
