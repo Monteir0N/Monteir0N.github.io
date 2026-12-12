@@ -26,7 +26,10 @@
   .row{display:flex;gap:6px}
   .ch{flex:1;display:flex;align-items:center;gap:10px;text-align:left;min-width:0}
   .ch img{width:36px;height:36px;object-fit:contain;border-radius:6px;background:#0003}
-  .ch span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .ch .txt{flex:1;min-width:0;display:flex;flex-direction:column}
+  .ch .nm,.ch .now{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .ch .now{color:var(--mut);font-size:13px}
+  .ch .now:empty{display:none}
   .ch small{color:var(--mut);max-width:30%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   #setup{max-width:560px;margin:0 auto;padding:24px 12px;display:grid;gap:12px}
   #setup label{display:grid;gap:4px;color:var(--mut)}
@@ -44,7 +47,8 @@
 
 <main id="main" hidden>
   <header>
-    <input id="q" type="search" placeholder="Search channels">
+    <input id="q" type="search" placeholder="Search channels or what's on now">
+    <button id="scope" hidden>Search: on now</button>
     <button id="reload">Reload</button>
     <button id="settingsBtn">Settings</button>
   </header>
@@ -58,6 +62,8 @@
   <h2>Private IPTV</h2>
   <label>Playlist URL (.m3u / .m3u8)
     <input id="url" type="url" placeholder="https://example.com/my-private-list.m3u8"></label>
+  <label>EPG URL, XMLTV (.xml or .xml.gz, optional)
+    <input id="epg" type="url" placeholder="https://example.com/epg.xml"></label>
   <label>Stream Referer (optional)
     <input id="referer" type="text" placeholder="https://provider.example/"></label>
   <label>Stream User-Agent (optional)
@@ -99,12 +105,113 @@
   let channels = [], view = [], group = '', query = '', limit = 200;
   let cur = -1, hls = null, stream = null, token = 0, active = null, lastFocus = null;
   let sid = null; // session id of the host's native video player
+  let playlistEpg = '';           // url-tvg from the playlist header
+  let epg = new Map();            // xmltv channel id -> [{start,end,title,desc}]
+  let epgNames = new Map();       // normalized name -> xmltv channel id
+  let epgIds = new Map();         // lowercase xmltv id -> xmltv channel id
+  let epgNote = '', epgToken = 0, scope = 'now', nowEls = [];
   const main = $('#main'), setup = $('#setup'), player = $('#player'), video = $('#video');
   const FAV = '\u2605';
+
+  // ---------- Time / EPG helpers ----------
+  const fmt = t => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const norm = s => (s || '').toLowerCase().replace(/\b(hd|fhd|uhd|sd|4k)\b/g, '').replace(/[^a-z0-9]/g, '');
+  function xt(s) { // XMLTV time: 20261212020000 +0000
+    const m = /^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)?\s*([+-]\d{4}|Z)?/.exec(s || '');
+    if (!m) return 0;
+    let t = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +(m[6] || 0));
+    const tz = m[7];
+    if (tz && tz !== 'Z') t -= (tz[0] === '-' ? -1 : 1) * (+tz.slice(1, 3) * 60 + +tz.slice(3, 5)) * 60000;
+    return t;
+  }
+  function nowOf(c, t = Date.now()) {
+    const l = c.epgId && epg.get(c.epgId);
+    if (!l) return null;
+    for (const p of l) { if (p.start <= t && t < p.end) return p; if (p.start > t) break; }
+    return null;
+  }
+  function nowText(c) {
+    const p = (query.trim() && c._hit) || nowOf(c);
+    return p ? fmt(p.start) + '\u2013' + fmt(p.end) + '  ' + p.title : '';
+  }
+  function updateNowEls() { for (const x of nowEls) x.el.textContent = nowText(x.c); }
+  function updateTitle(c) {
+    const p = nowOf(c);
+    $('#title').textContent = c.name + (p ? ' \u2014 ' + p.title + ' (' + fmt(p.start) + '\u2013' + fmt(p.end) + ')' : '');
+  }
+  function updateScope() {
+    $('#scope').hidden = !epg.size;
+    $('#scope').textContent = 'Search: ' + (scope === 'now' ? 'on now' : 'next 3h');
+  }
+  function setStatus() {
+    $('#status').textContent = view.length + ' of ' + channels.length + ' channels' + epgNote;
+  }
+
+  async function loadEpg() {
+    const my = ++epgToken;
+    const url = cfg.epg || playlistEpg;
+    if (!url) { epg = new Map(); epgNote = ''; updateScope(); updateNowEls(); setStatus(); return; }
+    epgNote = ' \u00b7 EPG loading\u2026'; setStatus();
+    try {
+      const res = await mhub.fetch(url);
+      if (!res.ok) throw new Error('EPG HTTP ' + res.status);
+      let buf = new Uint8Array(await res.arrayBuffer());
+      if (buf[0] === 0x1f && buf[1] === 0x8b) {
+        if (typeof DecompressionStream === 'undefined') throw new Error('gzip EPG not supported here, use an uncompressed .xml');
+        buf = new Uint8Array(await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+      }
+      const doc = new DOMParser().parseFromString(new TextDecoder().decode(buf), 'text/xml');
+      if (doc.querySelector('parsererror')) throw new Error('EPG is not valid XML');
+      const names = new Map(), ids = new Map(), prog = new Map();
+      for (const ch of doc.querySelectorAll('channel')) {
+        const id = ch.getAttribute('id'); if (!id) continue;
+        ids.set(id.toLowerCase(), id);
+        if (norm(id)) names.set(norm(id), id);
+        for (const dn of ch.querySelectorAll('display-name')) if (norm(dn.textContent)) names.set(norm(dn.textContent), id);
+      }
+      const now = Date.now(), lo = now - 2 * 3600e3, hi = now + 48 * 3600e3;
+      for (const p of doc.querySelectorAll('programme')) {
+        const s = xt(p.getAttribute('start')), e = xt(p.getAttribute('stop'));
+        if (!s || !e || e < lo || s > hi) continue;
+        const id = p.getAttribute('channel');
+        let a = prog.get(id); if (!a) prog.set(id, a = []);
+        a.push({
+          start: s, end: e,
+          title: (p.querySelector('title') || {}).textContent || '',
+          desc: (p.querySelector('desc') || {}).textContent || ''
+        });
+      }
+      for (const a of prog.values()) a.sort((x, y) => x.start - y.start);
+      if (my !== epgToken) return; // a newer load started
+      epg = prog; epgNames = names; epgIds = ids;
+      let matched = 0;
+      for (const c of channels) {
+        let id = c.tvgId ? epgIds.get(c.tvgId.toLowerCase()) : null;
+        if (!id) id = epgNames.get(norm(c.name));
+        c.epgId = id && epg.has(id) ? id : null;
+        if (c.epgId) matched++;
+      }
+      epgNote = ' \u00b7 EPG: ' + matched + ' of ' + channels.length + ' channels matched' +
+        (matched ? '' : ' (check tvg-id or channel names)');
+    } catch (e) {
+      if (my !== epgToken) return;
+      epg = new Map();
+      epgNote = ' \u00b7 EPG failed: ' + explain(e);
+    }
+    updateScope();
+    if (query.trim()) render(); else { updateNowEls(); setStatus(); }
+  }
 
   // ---------- M3U parsing ----------
   function parseM3U(text, base) {
     const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+    playlistEpg = '';
+    const head = lines.find(l => l.startsWith('#EXTM3U'));
+    if (head) {
+      const a = {};
+      for (const m of head.matchAll(/([\w-]+)="([^"]*)"/g)) a[m[1].toLowerCase()] = m[2];
+      playlistEpg = (a['url-tvg'] || a['x-tvg-url'] || '').split(',')[0].trim();
+    }
     // No channel list: the URL itself is one HLS stream.
     if (!lines.some(l => l.startsWith('#EXTINF')))
       return [{ name: 'Live stream', group: '', logo: '', url: base, headers: {} }];
@@ -115,7 +222,10 @@
         for (const m of l.matchAll(/([\w-]+)="([^"]*)"/g)) a[m[1].toLowerCase()] = m[2];
         const q = l.lastIndexOf('",');
         const name = (q >= 0 ? l.slice(q + 2) : l.slice(l.indexOf(',') + 1)).trim();
-        c = { name: name || a['tvg-name'] || 'Channel', group: a['group-title'] || '', logo: a['tvg-logo'] || '', headers: {} };
+        c = {
+          name: name || a['tvg-name'] || 'Channel', group: a['group-title'] || '',
+          logo: a['tvg-logo'] || '', tvgId: a['tvg-id'] || '', headers: {}
+        };
       } else if (c && l.startsWith('#EXTVLCOPT:')) {
         const i = l.indexOf('='); const k = l.slice(11, i), v = l.slice(i + 1);
         if (/refer/i.test(k)) c.headers.Referer = v;
@@ -133,7 +243,8 @@
   const updateDepth = () => { if (hosted) mhub.setBackHandler(depth()); };
   function showMain() { setup.hidden = true; main.hidden = false; updateDepth(); }
   function showSetup() {
-    $('#url').value = cfg.url || ''; $('#referer').value = cfg.referer || ''; $('#ua').value = cfg.ua || '';
+    $('#url').value = cfg.url || ''; $('#epg').value = cfg.epg || '';
+    $('#referer').value = cfg.referer || ''; $('#ua').value = cfg.ua || '';
     main.hidden = true; setup.hidden = false; updateDepth(); $('#url').focus();
   }
   function back() {
@@ -158,6 +269,7 @@
       group = ''; query = ''; $('#q').value = ''; limit = 200;
       renderGroups(); render();
       const first = $('.ch'); if (first) first.focus();
+      loadEpg(); // in the background
     } catch (e) {
       channels = [];
       $('#status').textContent = 'Could not load playlist: ' + explain(e);
@@ -179,12 +291,24 @@
       nav.append(b);
     }
   }
+  // Channel name match, or a programme (on now / in the next 3h) matching title or description.
+  function matches(c, q) {
+    c._hit = null;
+    if (!q) return true;
+    if (epg.size && c.epgId) {
+      const t = Date.now(), until = scope === 'soon' ? t + 3 * 3600e3 : t;
+      for (const p of epg.get(c.epgId) || []) {
+        if (p.start > until) break;
+        if (p.end > t && (p.title.toLowerCase().includes(q) || p.desc.toLowerCase().includes(q))) { c._hit = p; break; }
+      }
+    }
+    return c._hit !== null || c.name.toLowerCase().includes(q);
+  }
   function render() {
     const q = query.trim().toLowerCase();
     view = channels.filter(c =>
-      (group === '' || (group === FAV ? favs.has(c.url) : c.group === group)) &&
-      (!q || c.name.toLowerCase().includes(q)));
-    const list = $('#list'); list.textContent = '';
+      (group === '' || (group === FAV ? favs.has(c.url) : c.group === group)) && matches(c, q));
+    const list = $('#list'); list.textContent = ''; nowEls = [];
     const frag = document.createDocumentFragment();
     view.slice(0, limit).forEach(c => {
       const row = document.createElement('div'); row.className = 'row';
@@ -193,7 +317,11 @@
         const im = new Image(); im.src = c.logo; im.loading = 'lazy'; im.referrerPolicy = 'no-referrer';
         im.onerror = () => im.remove(); b.append(im);
       }
-      const t = document.createElement('span'); t.textContent = c.name; b.append(t);
+      const t = document.createElement('div'); t.className = 'txt';
+      const nm = document.createElement('span'); nm.className = 'nm'; nm.textContent = c.name;
+      const nw = document.createElement('span'); nw.className = 'now'; nw.textContent = nowText(c);
+      t.append(nm, nw); b.append(t);
+      nowEls.push({ el: nw, c });
       if (c.group) { const g = document.createElement('small'); g.textContent = c.group; b.append(g); }
       b.onclick = () => play(c);
       const s = document.createElement('button'); s.className = 'star'; s.title = 'Favorite';
@@ -212,7 +340,7 @@
       frag.append(more);
     }
     list.append(frag);
-    $('#status').textContent = view.length + ' of ' + channels.length + ' channels';
+    setStatus();
   }
 
   // ---------- Playback ----------
@@ -235,7 +363,7 @@
     lastFocus = document.activeElement;
     cur = view.indexOf(c);
     player.hidden = false;
-    $('#title').textContent = c.name;
+    updateTitle(c);
     if (hosted) mhub.setImmersive(true);
     updateDepth();
     $('#close').focus();
@@ -310,7 +438,7 @@
   function zap(d) {
     if (!view.length) return;
     cur = (cur + d + view.length) % view.length;
-    $('#title').textContent = view[cur].name;
+    updateTitle(view[cur]);
     start(view[cur]);
   }
   video.onplaying = () => setMsg('');
@@ -333,15 +461,23 @@
   $('#reload').onclick = load;
   $('#settingsBtn').onclick = showSetup;
   $('#q').oninput = e => { query = e.target.value; limit = 200; render(); };
+  $('#scope').onclick = () => { scope = scope === 'now' ? 'soon' : 'now'; updateScope(); if (query.trim()) render(); };
   $('#save').onclick = async () => {
-    cfg = { url: $('#url').value.trim(), referer: $('#referer').value.trim(), ua: $('#ua').value.trim() };
+    cfg = {
+      url: $('#url').value.trim(), epg: $('#epg').value.trim(),
+      referer: $('#referer').value.trim(), ua: $('#ua').value.trim()
+    };
     await kv.set('cfg', JSON.stringify(cfg));
     load();
   };
   if (hosted) mhub.setSearch({
-    placeholder: 'Search channels',
+    placeholder: 'Search channels or what\u2019s on now',
     onQuery: q => { query = q; $('#q').value = q; limit = 200; render(); }
   });
+
+  // Keep "now" labels and the player title current; refresh the EPG every 6 hours.
+  setInterval(() => { updateNowEls(); if (active) updateTitle(active.c); }, 60000);
+  setInterval(() => { if (channels.length) loadEpg(); }, 6 * 3600e3);
 
   // D-pad: arrow keys move focus spatially; Back closes the player or settings.
   addEventListener('keydown', e => {
