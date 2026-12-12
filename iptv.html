@@ -33,6 +33,7 @@
   .ch small{color:var(--mut);max-width:30%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   #setup{max-width:560px;margin:0 auto;padding:24px 12px;display:grid;gap:12px}
   #setup label{display:grid;gap:4px;color:var(--mut)}
+  #ver{color:var(--mut);font-size:13px;text-align:center;margin:8px 0 0}
   #player{position:fixed;inset:0;background:#000;z-index:10}
   #video{width:100%;height:100%;background:#000}
   .bar{position:absolute;left:0;right:0;top:0;display:flex;gap:8px;align-items:center;padding:12px;background:linear-gradient(#000c,#0000)}
@@ -70,6 +71,7 @@
     <input id="ua" type="text" placeholder="VLC/3.0.20"></label>
   <button id="save">Save and load</button>
   <p style="color:var(--mut)">Saved on this device only, never in the uploaded files.</p>
+  <p id="ver"></p>
 </section>
 
 <section id="player" hidden>
@@ -83,8 +85,98 @@
 </section>
 
 <script>
+/* XMLTV parser. Self-contained on purpose (no outside references): its source text is
+   copied into a Web Worker so parsing never blocks the page; the same function is the
+   main-thread fallback if a worker cannot be created (slow=true makes it yield to the UI).
+   `want` = { ids: [lowercase tvg-ids], names: [normalized channel names] } of the playlist:
+   only programmes of channels that match are kept, so the result stays small. */
+async function parseXmltv(buf, lo, hi, want, slow) {
+  const tick = () => new Promise(r => setTimeout(r, 0));
+  const norm = s => (s || '').toLowerCase().replace(/\b(hd|fhd|uhd|sd|4k)\b/g, '').replace(/[^a-z0-9]/g, '');
+  let u8 = new Uint8Array(buf);
+  if (u8[0] === 0x1f && u8[1] === 0x8b) {
+    if (typeof DecompressionStream === 'undefined') throw new Error('gzip EPG not supported here, use an uncompressed .xml');
+    u8 = new Uint8Array(await new Response(new Blob([u8]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+  }
+  if (slow) await tick();
+  let td;
+  try {
+    const m = /encoding\s*=\s*["']([\w-]+)/i.exec(new TextDecoder('latin1').decode(u8.subarray(0, 200)));
+    td = new TextDecoder(m ? m[1] : 'utf-8');
+  } catch (e) { td = new TextDecoder(); }
+  const text = td.decode(u8);
+  u8 = null;
+  if (slow) await tick();
+  if (text.indexOf('<programme') < 0 && text.indexOf('<channel') < 0) throw new Error('EPG is not valid XMLTV');
+
+  const xt = s => { // 20261212020000 +0000
+    const m = /^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)?\s*([+-]\d{4}|Z)?/.exec(s || '');
+    if (!m) return 0;
+    let t = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +(m[6] || 0));
+    const tz = m[7];
+    if (tz && tz !== 'Z') t -= (tz[0] === '-' ? -1 : 1) * (+tz.slice(1, 3) * 60 + +tz.slice(3, 5)) * 60000;
+    return t;
+  };
+  const dec = s => {
+    const c = /^\s*<!\[CDATA\[([\s\S]*?)\]\]>\s*$/.exec(s);
+    if (c) return c[1];
+    return s.replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos);/gi, (_, e) => {
+      e = e.toLowerCase();
+      if (e === 'amp') return '&'; if (e === 'lt') return '<'; if (e === 'gt') return '>';
+      if (e === 'quot') return '"'; if (e === 'apos') return "'";
+      const n = e[1] === 'x' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
+      try { return String.fromCodePoint(n); } catch (x) { return ''; }
+    });
+  };
+  const attrs = s => {
+    const a = {};
+    for (const m of s.matchAll(/([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) a[m[1]] = m[2] !== undefined ? m[2] : m[3];
+    return a;
+  };
+  const titleRe = /<title\b[^>]*>([\s\S]*?)<\/title>/;
+  const descRe = /<desc\b[^>]*>([\s\S]*?)<\/desc>/;
+  const dnRe = /<display-name\b[^>]*>([\s\S]*?)<\/display-name>/g;
+
+  const wantIds = new Set((want && want.ids) || []);
+  const wantNames = new Set((want && want.names) || []);
+  const keep = new Set(), ids = [], names = [], prog = new Map();
+  let n = 0;
+
+  for (const m of text.matchAll(/<channel\b([^>]*)>([\s\S]*?)<\/channel>/g)) {
+    if (slow && (++n % 200) === 0) await tick();
+    const id = attrs(m[1]).id; if (!id) continue;
+    let k = wantIds.has(id.toLowerCase()) || wantNames.has(norm(id));
+    const list = [];
+    for (const d of m[2].matchAll(dnRe)) {
+      const nm = dec(d[1]); list.push(nm);
+      if (wantNames.has(norm(nm))) k = true;
+    }
+    if (!k) continue;
+    keep.add(id); ids.push(id);
+    for (const nm of list) names.push([nm, id]);
+  }
+
+  n = 0;
+  for (const m of text.matchAll(/<programme\b([^>]*)>([\s\S]*?)<\/programme>/g)) {
+    if (slow && (++n % 500) === 0) await tick();
+    const a = attrs(m[1]);
+    if (!a.channel || !keep.has(a.channel)) continue;
+    const s = xt(a.start), e = xt(a.stop);
+    if (!s || !e || e < lo || s > hi) continue;
+    let l = prog.get(a.channel); if (!l) prog.set(a.channel, l = []);
+    const t = titleRe.exec(m[2]), d = descRe.exec(m[2]);
+    l.push([s, e, t ? dec(t[1]) : '', d ? dec(d[1]) : '']);
+  }
+  for (const l of prog.values()) l.sort((x, y) => x[0] - y[0]);
+  return { ids, names, prog: [...prog] };
+}
+
 (async () => {
+  // Bump this on every change so you can verify a new deploy is live (shown in Settings).
+  const VERSION = '1.5.0 \u00b7 2026-12-12';
+
   const $ = s => document.querySelector(s);
+  $('#ver').textContent = 'Version ' + VERSION;
   const hosted = await mhub.ready;
   const parse = (s, d) => { try { return JSON.parse(s) ?? d; } catch (e) { return d; } };
 
@@ -109,21 +201,14 @@
   let epg = new Map();            // xmltv channel id -> [{start,end,title,desc}]
   let epgNames = new Map();       // normalized name -> xmltv channel id
   let epgIds = new Map();         // lowercase xmltv id -> xmltv channel id
-  let epgNote = '', epgToken = 0, scope = 'now', nowEls = [];
+  let epgNote = '', epgToken = 0, epgWorker = null, epgMode = '', scope = 'now', nowEls = [];
   const main = $('#main'), setup = $('#setup'), player = $('#player'), video = $('#video');
   const FAV = '\u2605';
 
   // ---------- Time / EPG helpers ----------
   const fmt = t => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   const norm = s => (s || '').toLowerCase().replace(/\b(hd|fhd|uhd|sd|4k)\b/g, '').replace(/[^a-z0-9]/g, '');
-  function xt(s) { // XMLTV time: 20261212020000 +0000
-    const m = /^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)?\s*([+-]\d{4}|Z)?/.exec(s || '');
-    if (!m) return 0;
-    let t = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +(m[6] || 0));
-    const tz = m[7];
-    if (tz && tz !== 'Z') t -= (tz[0] === '-' ? -1 : 1) * (+tz.slice(1, 3) * 60 + +tz.slice(3, 5)) * 60000;
-    return t;
-  }
+  const secs = ms => (ms / 1000).toFixed(1) + 's';
   function nowOf(c, t = Date.now()) {
     const l = c.epgId && epg.get(c.epgId);
     if (!l) return null;
@@ -147,42 +232,60 @@
     $('#status').textContent = view.length + ' of ' + channels.length + ' channels' + epgNote;
   }
 
+  // Runs parseXmltv in a Web Worker (page stays responsive); main-thread fallback if no worker.
+  function runParse(buf, lo, hi, want) {
+    return new Promise((resolve, reject) => {
+      const fallback = () => {
+        epgMode = 'main thread, worker unavailable';
+        parseXmltv(buf, lo, hi, want, true).then(resolve, reject);
+      };
+      let w;
+      try {
+        const src = 'const parseXmltv=' + parseXmltv.toString() +
+          ';self.onmessage=async e=>{try{self.postMessage({ok:await parseXmltv(e.data.buf,e.data.lo,e.data.hi,e.data.want,false)})}' +
+          'catch(err){self.postMessage({err:String(err&&err.message||err)})}};';
+        w = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
+      } catch (e) { fallback(); return; }
+      epgWorker = w;
+      w.onmessage = m => {
+        w.terminate(); if (epgWorker === w) epgWorker = null;
+        if (m.data.err) reject(new Error(m.data.err));
+        else { epgMode = 'worker'; resolve(m.data.ok); }
+      };
+      w.onerror = () => { // worker blocked or crashed: parse here instead (yielding to the UI)
+        w.terminate(); if (epgWorker === w) epgWorker = null;
+        fallback();
+      };
+      w.postMessage({ buf, lo, hi, want }); // copied, not transferred, so the fallback still has it
+    });
+  }
+
   async function loadEpg() {
     const my = ++epgToken;
+    if (epgWorker) { epgWorker.terminate(); epgWorker = null; }
     const url = cfg.epg || playlistEpg;
     if (!url) { epg = new Map(); epgNote = ''; updateScope(); updateNowEls(); setStatus(); return; }
-    epgNote = ' \u00b7 EPG loading\u2026'; setStatus();
+    epgNote = ' \u00b7 EPG downloading\u2026'; setStatus();
     try {
+      const t0 = performance.now();
       const res = await mhub.fetch(url);
       if (!res.ok) throw new Error('EPG HTTP ' + res.status);
-      let buf = new Uint8Array(await res.arrayBuffer());
-      if (buf[0] === 0x1f && buf[1] === 0x8b) {
-        if (typeof DecompressionStream === 'undefined') throw new Error('gzip EPG not supported here, use an uncompressed .xml');
-        buf = new Uint8Array(await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
-      }
-      const doc = new DOMParser().parseFromString(new TextDecoder().decode(buf), 'text/xml');
-      if (doc.querySelector('parsererror')) throw new Error('EPG is not valid XML');
-      const names = new Map(), ids = new Map(), prog = new Map();
-      for (const ch of doc.querySelectorAll('channel')) {
-        const id = ch.getAttribute('id'); if (!id) continue;
-        ids.set(id.toLowerCase(), id);
-        if (norm(id)) names.set(norm(id), id);
-        for (const dn of ch.querySelectorAll('display-name')) if (norm(dn.textContent)) names.set(norm(dn.textContent), id);
-      }
-      const now = Date.now(), lo = now - 2 * 3600e3, hi = now + 48 * 3600e3;
-      for (const p of doc.querySelectorAll('programme')) {
-        const s = xt(p.getAttribute('start')), e = xt(p.getAttribute('stop'));
-        if (!s || !e || e < lo || s > hi) continue;
-        const id = p.getAttribute('channel');
-        let a = prog.get(id); if (!a) prog.set(id, a = []);
-        a.push({
-          start: s, end: e,
-          title: (p.querySelector('title') || {}).textContent || '',
-          desc: (p.querySelector('desc') || {}).textContent || ''
-        });
-      }
-      for (const a of prog.values()) a.sort((x, y) => x.start - y.start);
+      const buf = await res.arrayBuffer();
+      const t1 = performance.now();
       if (my !== epgToken) return; // a newer load started
+      epgNote = ' \u00b7 EPG processing\u2026'; setStatus();
+      const want = {
+        ids: [...new Set(channels.map(c => c.tvgId.toLowerCase()).filter(Boolean))],
+        names: [...new Set(channels.map(c => norm(c.name)).filter(Boolean))]
+      };
+      const now = Date.now();
+      const r = await runParse(buf, now - 2 * 3600e3, now + 48 * 3600e3, want);
+      const t2 = performance.now();
+      if (my !== epgToken) return;
+      const names = new Map(), ids = new Map(), prog = new Map();
+      for (const id of r.ids) { ids.set(id.toLowerCase(), id); if (norm(id)) names.set(norm(id), id); }
+      for (const [n, id] of r.names) if (norm(n)) names.set(norm(n), id);
+      for (const [id, a] of r.prog) prog.set(id, a.map(x => ({ start: x[0], end: x[1], title: x[2], desc: x[3] })));
       epg = prog; epgNames = names; epgIds = ids;
       let matched = 0;
       for (const c of channels) {
@@ -192,7 +295,9 @@
         if (c.epgId) matched++;
       }
       epgNote = ' \u00b7 EPG: ' + matched + ' of ' + channels.length + ' channels matched' +
-        (matched ? '' : ' (check tvg-id or channel names)');
+        (matched ? '' : ' (check tvg-id or channel names)') +
+        ' \u00b7 ' + (buf.byteLength / 1048576).toFixed(1) + ' MB' +
+        ' \u00b7 download ' + secs(t1 - t0) + ', parse ' + secs(t2 - t1) + ' (' + epgMode + ')';
     } catch (e) {
       if (my !== epgToken) return;
       epg = new Map();
@@ -214,7 +319,7 @@
     }
     // No channel list: the URL itself is one HLS stream.
     if (!lines.some(l => l.startsWith('#EXTINF')))
-      return [{ name: 'Live stream', group: '', logo: '', url: base, headers: {} }];
+      return [{ name: 'Live stream', group: '', logo: '', url: base, headers: {}, tvgId: '' }];
     const out = []; let c = null;
     for (const l of lines) {
       if (l.startsWith('#EXTINF')) {
