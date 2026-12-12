@@ -1,0 +1,344 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="mhub" content="app dpad">
+<title>Private IPTV</title>
+<script src="https://mhub.mx/mhub.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/hls.js@1"></script>
+<style>
+  :root{color-scheme:dark;--bg:#0e1116;--card:#1a2029;--acc:#5cc8ff;--mut:#8b97a6}
+  *{box-sizing:border-box}
+  [hidden]{display:none!important}
+  body{margin:0;background:var(--bg);color:#eef2f6;font:16px/1.4 system-ui,sans-serif}
+  button,input{font:inherit;color:inherit}
+  button{background:var(--card);border:2px solid transparent;border-radius:10px;padding:10px 14px;cursor:pointer}
+  button:focus,input:focus{outline:none;border-color:var(--acc);box-shadow:0 0 0 3px #5cc8ff55}
+  input{background:var(--card);border:2px solid transparent;border-radius:10px;padding:10px 14px;width:100%}
+  header{display:flex;gap:8px;padding:12px;position:sticky;top:0;background:var(--bg);z-index:2}
+  header input{flex:1}
+  #groups{display:flex;gap:8px;overflow-x:auto;padding:0 12px 8px}
+  #groups button{white-space:nowrap;border-radius:99px;padding:6px 14px}
+  #groups button.on{background:var(--acc);color:#04202e}
+  #status,#note{padding:0 12px;color:var(--mut);margin:4px 0}
+  #list{padding:8px 12px 40px;display:grid;gap:8px;grid-template-columns:repeat(auto-fill,minmax(300px,1fr))}
+  .row{display:flex;gap:6px}
+  .ch{flex:1;display:flex;align-items:center;gap:10px;text-align:left;min-width:0}
+  .ch img{width:36px;height:36px;object-fit:contain;border-radius:6px;background:#0003}
+  .ch span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .ch small{color:var(--mut);max-width:30%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #setup{max-width:560px;margin:0 auto;padding:24px 12px;display:grid;gap:12px}
+  #setup label{display:grid;gap:4px;color:var(--mut)}
+  #player{position:fixed;inset:0;background:#000;z-index:10}
+  #video{width:100%;height:100%;background:#000}
+  .bar{position:absolute;left:0;right:0;top:0;display:flex;gap:8px;align-items:center;padding:12px;background:linear-gradient(#000c,#0000)}
+  .bar b{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #msg{color:#ffd479;max-width:40%}
+</style>
+</head>
+<body>
+
+<main id="main" hidden>
+  <header>
+    <input id="q" type="search" placeholder="Search channels">
+    <button id="reload">Reload</button>
+    <button id="settingsBtn">Settings</button>
+  </header>
+  <nav id="groups"></nav>
+  <p id="note" hidden>Not running inside an mHub browser: loading may be blocked by CORS.</p>
+  <p id="status"></p>
+  <div id="list"></div>
+</main>
+
+<section id="setup" hidden>
+  <h2>Private IPTV</h2>
+  <label>Playlist URL (.m3u / .m3u8)
+    <input id="url" type="url" placeholder="https://example.com/my-private-list.m3u8"></label>
+  <label>Stream Referer (optional)
+    <input id="referer" type="text" placeholder="https://provider.example/"></label>
+  <label>Stream User-Agent (optional)
+    <input id="ua" type="text" placeholder="VLC/3.0.20"></label>
+  <button id="save">Save and load</button>
+  <p style="color:var(--mut)">Saved on this device only, never in the uploaded files.</p>
+</section>
+
+<section id="player" hidden>
+  <video id="video" autoplay playsinline></video>
+  <div class="bar">
+    <b id="title"></b><span id="msg"></span>
+    <button id="prev">&#9664; Prev</button>
+    <button id="next">Next &#9654;</button>
+    <button id="close">&#10005; Close</button>
+  </div>
+</section>
+
+<script>
+(async () => {
+  const $ = s => document.querySelector(s);
+  const hosted = await mhub.ready;
+  const parse = (s, d) => { try { return JSON.parse(s) ?? d; } catch (e) { return d; } };
+
+  // Storage: mhub.storage inside the app, localStorage otherwise.
+  const kv = {
+    async get(k) {
+      if (hosted && mhub.storage) { try { return await mhub.storage.get(k); } catch (e) {} }
+      try { return localStorage.getItem(k); } catch (e) { return null; }
+    },
+    async set(k, v) {
+      if (hosted && mhub.storage) { try { await mhub.storage.set(k, v); return; } catch (e) {} }
+      try { localStorage.setItem(k, v); } catch (e) {}
+    }
+  };
+
+  let cfg = parse(await kv.get('cfg'), {});
+  const favs = new Set(parse(await kv.get('favs'), []));
+  let channels = [], view = [], group = '', query = '', limit = 200;
+  let cur = -1, hls = null, stream = null, token = 0, active = null, lastFocus = null;
+  const main = $('#main'), setup = $('#setup'), player = $('#player'), video = $('#video');
+  const FAV = '\u2605';
+
+  // ---------- M3U parsing ----------
+  function parseM3U(text, base) {
+    const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+    // No channel list: the URL itself is one HLS stream.
+    if (!lines.some(l => l.startsWith('#EXTINF')))
+      return [{ name: 'Live stream', group: '', logo: '', url: base, headers: {} }];
+    const out = []; let c = null;
+    for (const l of lines) {
+      if (l.startsWith('#EXTINF')) {
+        const a = {};
+        for (const m of l.matchAll(/([\w-]+)="([^"]*)"/g)) a[m[1].toLowerCase()] = m[2];
+        const q = l.lastIndexOf('",');
+        const name = (q >= 0 ? l.slice(q + 2) : l.slice(l.indexOf(',') + 1)).trim();
+        c = { name: name || a['tvg-name'] || 'Channel', group: a['group-title'] || '', logo: a['tvg-logo'] || '', headers: {} };
+      } else if (c && l.startsWith('#EXTVLCOPT:')) {
+        const i = l.indexOf('='); const k = l.slice(11, i), v = l.slice(i + 1);
+        if (/refer/i.test(k)) c.headers.Referer = v;
+        else if (/user-agent/i.test(k)) c.headers['User-Agent'] = v;
+      } else if (!l.startsWith('#') && c) {
+        try { c.url = new URL(l, base).href; out.push(c); } catch (e) {}
+        c = null;
+      }
+    }
+    return out;
+  }
+
+  // ---------- Screens and back handling ----------
+  const depth = () => !player.hidden ? 1 : (!setup.hidden && channels.length ? 1 : 0);
+  const updateDepth = () => { if (hosted) mhub.setBackHandler(depth()); };
+  function showMain() { setup.hidden = true; main.hidden = false; updateDepth(); }
+  function showSetup() {
+    $('#url').value = cfg.url || ''; $('#referer').value = cfg.referer || ''; $('#ua').value = cfg.ua || '';
+    main.hidden = true; setup.hidden = false; updateDepth(); $('#url').focus();
+  }
+  function back() {
+    if (!player.hidden) closePlayer();
+    else if (!setup.hidden && channels.length) showMain();
+    updateDepth();
+  }
+  addEventListener('mhubback', back);
+
+  // ---------- Loading ----------
+  async function load() {
+    if (!cfg.url) { showSetup(); return; }
+    showMain();
+    $('#note').hidden = hosted;
+    $('#list').textContent = ''; $('#groups').textContent = '';
+    $('#status').textContent = 'Loading playlist\u2026';
+    try {
+      const res = await mhub.fetch(cfg.url);
+      if (!res.ok) throw new Error('Playlist HTTP ' + res.status);
+      channels = parseM3U(await res.text(), res.url || cfg.url);
+      if (!channels.length) throw new Error('No channels found in the playlist');
+      group = ''; query = ''; $('#q').value = ''; limit = 200;
+      renderGroups(); render();
+      const first = $('.ch'); if (first) first.focus();
+    } catch (e) {
+      channels = [];
+      $('#status').textContent = 'Could not load playlist: ' + explain(e);
+    }
+  }
+
+  // ---------- List rendering ----------
+  function renderGroups() {
+    const nav = $('#groups'); nav.textContent = '';
+    const names = ['', FAV, ...new Set(channels.map(c => c.group).filter(Boolean))];
+    for (const g of names) {
+      const b = document.createElement('button');
+      b.textContent = g === '' ? 'All' : g === FAV ? FAV + ' Favorites' : g;
+      if (g === group) b.className = 'on';
+      b.onclick = () => {
+        group = g; limit = 200; render();
+        nav.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
+      };
+      nav.append(b);
+    }
+  }
+  function render() {
+    const q = query.trim().toLowerCase();
+    view = channels.filter(c =>
+      (group === '' || (group === FAV ? favs.has(c.url) : c.group === group)) &&
+      (!q || c.name.toLowerCase().includes(q)));
+    const list = $('#list'); list.textContent = '';
+    const frag = document.createDocumentFragment();
+    view.slice(0, limit).forEach(c => {
+      const row = document.createElement('div'); row.className = 'row';
+      const b = document.createElement('button'); b.className = 'ch';
+      if (c.logo) {
+        const im = new Image(); im.src = c.logo; im.loading = 'lazy'; im.referrerPolicy = 'no-referrer';
+        im.onerror = () => im.remove(); b.append(im);
+      }
+      const t = document.createElement('span'); t.textContent = c.name; b.append(t);
+      if (c.group) { const g = document.createElement('small'); g.textContent = c.group; b.append(g); }
+      b.onclick = () => play(c);
+      const s = document.createElement('button'); s.className = 'star'; s.title = 'Favorite';
+      s.textContent = favs.has(c.url) ? '\u2605' : '\u2606';
+      s.onclick = () => {
+        favs.has(c.url) ? favs.delete(c.url) : favs.add(c.url);
+        kv.set('favs', JSON.stringify([...favs]));
+        s.textContent = favs.has(c.url) ? '\u2605' : '\u2606';
+      };
+      row.append(b, s); frag.append(row);
+    });
+    if (view.length > limit) {
+      const more = document.createElement('button');
+      more.textContent = 'Show more (' + (view.length - limit) + ')';
+      more.onclick = () => { const old = limit; limit += 200; render(); const r = $('#list').querySelectorAll('.ch')[old]; if (r) r.focus(); };
+      frag.append(more);
+    }
+    list.append(frag);
+    $('#status').textContent = view.length + ' of ' + channels.length + ' channels';
+  }
+
+  // ---------- Playback ----------
+  const setMsg = t => { $('#msg').textContent = t || ''; };
+  function explain(e) {
+    if (e && e.code === 'permission_denied') return 'Web access for this site is blocked. Allow it in the address bar.';
+    if (e && e.hint) return 'This needs an mHub-compatible app.';
+    return (e && e.message) || String(e);
+  }
+  function stop() {
+    token++;
+    if (hls) { hls.destroy(); hls = null; }
+    video.pause(); video.removeAttribute('src'); video.load();
+    if (stream && hosted) { try { mhub.closeStream(stream.url); } catch (e) {} }
+    stream = null;
+  }
+  async function play(c) {
+    lastFocus = document.activeElement;
+    cur = view.indexOf(c);
+    player.hidden = false;
+    $('#title').textContent = c.name;
+    if (hosted) mhub.setImmersive(true);
+    updateDepth();
+    $('#close').focus();
+    await start(c);
+  }
+  async function start(c) {
+    stop();
+    const my = token;
+    const headers = { ...c.headers };
+    if (cfg.referer && !headers.Referer) headers.Referer = cfg.referer;
+    if (cfg.ua && !headers['User-Agent']) headers['User-Agent'] = cfg.ua;
+    active = { c, headers };
+    setMsg('Loading\u2026');
+    try {
+      const s = hosted
+        ? await mhub.openStream({ url: c.url, headers: Object.keys(headers).length ? headers : undefined, cors: true })
+        : { url: c.url };
+      if (my !== token) { if (hosted) mhub.closeStream(s.url); return; }
+      stream = s;
+      attach(s, c, my);
+    } catch (e) { if (my === token) fail(e); }
+  }
+  function attach(s, c, my) {
+    const isFile = /\.(mp4|mkv|webm|mp3|aac|ogg)(\?|$)/i.test(c.url);
+    if (window.Hls && Hls.isSupported() && !isFile) {
+      const conf = {};
+      // Proxied stream: send every request (also root-relative and cross-host ones) through the host proxy.
+      if (s.base) conf.xhrSetup = (xhr, url) => {
+        if (!url.startsWith(s.base)) xhr.open('GET', s.base + '?u=' + encodeURIComponent(url), true);
+      };
+      hls = new Hls(conf);
+      hls.on(Hls.Events.MANIFEST_PARSED, () => video.play().catch(() => {}));
+      hls.on(Hls.Events.ERROR, (_, d) => { if (d.fatal && my === token) fail(new Error(d.details)); });
+      hls.loadSource(s.base ? c.url : s.url);
+      hls.attachMedia(video);
+    } else {
+      video.src = s.url; video.play().catch(() => {});
+    }
+  }
+  function fail(e) {
+    const a = active; if (!a) return;
+    // Fallback: hand the stream to the host's native player if it has one.
+    if (hosted && mhub.capabilities.includes('player') &&
+        mhub.openPlayer({ url: a.c.url, headers: a.headers, name: a.c.name, logo: a.c.logo })) {
+      closePlayer(); return;
+    }
+    setMsg(explain(e));
+  }
+  function closePlayer() {
+    stop(); active = null; setMsg('');
+    player.hidden = true;
+    if (hosted) mhub.setImmersive(false);
+    updateDepth();
+    if (lastFocus && lastFocus.focus) lastFocus.focus();
+  }
+  function zap(d) {
+    if (!view.length) return;
+    cur = (cur + d + view.length) % view.length;
+    $('#title').textContent = view[cur].name;
+    start(view[cur]);
+  }
+  video.onplaying = () => setMsg('');
+  video.onerror = () => { if (video.getAttribute('src')) fail(new Error('Media error')); };
+
+  // ---------- Controls ----------
+  $('#prev').onclick = () => zap(-1);
+  $('#next').onclick = () => zap(1);
+  $('#close').onclick = closePlayer;
+  $('#reload').onclick = load;
+  $('#settingsBtn').onclick = showSetup;
+  $('#q').oninput = e => { query = e.target.value; limit = 200; render(); };
+  $('#save').onclick = async () => {
+    cfg = { url: $('#url').value.trim(), referer: $('#referer').value.trim(), ua: $('#ua').value.trim() };
+    await kv.set('cfg', JSON.stringify(cfg));
+    load();
+  };
+  if (hosted) mhub.setSearch({
+    placeholder: 'Search channels',
+    onQuery: q => { query = q; $('#q').value = q; limit = 200; render(); }
+  });
+
+  // D-pad: arrow keys move focus spatially; Back closes the player or settings.
+  addEventListener('keydown', e => {
+    const isBack = ['Escape', 'GoBack', 'BrowserBack', 'XF86Back'].includes(e.key) ||
+      [10009, 461].includes(e.keyCode) ||
+      (e.key === 'Backspace' && !/INPUT/.test(e.target.tagName));
+    if (isBack && depth() > 0) { e.preventDefault(); back(); return; }
+    const dirs = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+    const d = dirs[e.key]; if (!d) return;
+    if (e.target.tagName === 'INPUT' && d[1] === 0) return; // keep caret movement
+    const root = !player.hidden ? player : !setup.hidden ? setup : main;
+    const els = [...root.querySelectorAll('button,input')].filter(el => !el.disabled && el.getClientRects().length);
+    const here = els.includes(document.activeElement) ? document.activeElement : null;
+    if (!here) { if (els[0]) { e.preventDefault(); els[0].focus(); } return; }
+    const r = here.getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+    let best = null, bs = Infinity;
+    for (const el of els) {
+      if (el === here) continue;
+      const b = el.getBoundingClientRect();
+      const dx = b.left + b.width / 2 - cx, dy = b.top + b.height / 2 - cy;
+      const along = dx * d[0] + dy * d[1]; if (along <= 1) continue;
+      const score = along + Math.abs(dx * d[1] - dy * d[0]) * 2;
+      if (score < bs) { bs = score; best = el; }
+    }
+    if (best) { e.preventDefault(); best.focus(); best.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }
+  });
+
+  load();
+})();
+</script>
+</body>
+</html>
