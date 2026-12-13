@@ -102,7 +102,7 @@ if (!window.mhub) window.mhub = { ready: Promise.resolve(false), hosted: false, 
   #pbox{position:relative;width:min(100%,105vh);align-self:center;aspect-ratio:16/9;background:#000;border-radius:12px;overflow:hidden;flex:none;cursor:pointer}
   #pv{width:100%;height:100%;background:#000;object-fit:contain;display:block}
   #pph{position:absolute;inset:0;display:grid;place-items:center;color:var(--mut);padding:12px;text-align:center}
-  #pmsg{position:absolute;left:8px;top:8px;background:#000b;padding:4px 8px;border-radius:6px;color:var(--warn);font-size:13px;max-width:58%}
+  #pmsg{position:absolute;left:8px;top:8px;background:#000b;padding:4px 8px;border-radius:6px;color:var(--warn);font-size:13px;max-width:62%}
   #pmsg:empty{display:none}
   #pctl{position:absolute;top:8px;right:8px;display:flex;gap:6px}
   #pctl button{padding:5px 10px;background:#000a}
@@ -243,7 +243,7 @@ if (!window.mhub) window.mhub = { ready: Promise.resolve(false), hosted: false, 
         <label>Stream Referer (optional)
           <input id="eRef" type="text" placeholder="https://provider.example/"></label>
         <label>Stream User-Agent (optional)
-          <input id="eUa" type="text" placeholder="VLC/3.0.20"></label>
+          <input id="eUa" type="text" placeholder="VLC/3.0.20 LibVLC/3.0.20"></label>
         <p id="eErr"></p>
         <button id="eSave">Save</button>
         <button id="eCancel">Cancel</button>
@@ -384,7 +384,7 @@ function epgWorkerMain() {
 
 (async () => {
   // Bump this on every change so you can verify a new deploy is live (top bar and Log).
-  const VERSION = '2.1.0 \u00b7 2026-12-13';
+  const VERSION = '2.2.0 \u00b7 2026-12-13';
 
   const $ = s => document.querySelector(s);
   $('#ver').textContent = 'v' + VERSION.split(' ')[0];
@@ -477,6 +477,8 @@ function epgWorkerMain() {
   let sel = null, selBtn = null, rowBtns = new Map(), nowEls = [];
   let groupBtns = new Map();
   let lastFocus = null, sid = null, active = null, cur = -1, playbackOff = false, pMuted = false;
+  let pTimer = null, pTry = 0;    // preview start delay and retry counter
+  const VLC_UA = 'VLC/3.0.20 LibVLC/3.0.20';
   let playlistEpg = '';           // url-tvg from the playlist header
   let epg = new Map();            // xmltv channel id -> [{start,end,title,desc}]
   let epgNames = new Map();       // normalized name -> xmltv channel id
@@ -530,7 +532,9 @@ function epgWorkerMain() {
     L.push('Playlist status: ' + (info.playlist || '-'));
     const eu = cfg.epg || playlistEpg;
     L.push('EPG source: ' + (eu ? hostOf(eu) + (cfg.epg ? '' : ' (from playlist)') : 'none'));
+    L.push('Stream user-agent: ' + (cfg.ua ? cfg.ua : '(not set)') + ' \u00b7 referer: ' + (cfg.referer ? 'set' : '(not set)'));
     L.push('Preview: ' + (info.preview || '-'));
+    L.push('Preview route: ' + (pEng.route() || '-'));
     L.push('Fullscreen: ' + (info.full || '-'));
     L.push('Last error: ' + (info.err || '-'));
     L.push('');
@@ -892,7 +896,7 @@ function epgWorkerMain() {
   function resetState() { // clears everything that belongs to the previously shown playlist
     epgToken++;
     if (epgWorker) { epgWorker.terminate(); epgWorker = null; }
-    pEng.close(); setPMsg(''); info.preview = '';
+    clearTimeout(pTimer); pEng.close(); setPMsg(''); info.preview = '';
     sel = null; selBtn = null; rowBtns = new Map(); nowEls = [];
     channels = []; sorted = []; view = [];
     epg = new Map(); epgNames = new Map(); epgIds = new Map(); epgMatched = 0; playlistEpg = '';
@@ -1018,7 +1022,7 @@ function epgWorkerMain() {
 
   // ---------- Playback engine (hls.js through the host's stream proxy) ----------
   function createEngine(el, onError, onPlaying) {
-    let hls = null, stream = null, token = 0;
+    let hls = null, stream = null, token = 0, route = '';
     const kick = () => {
       const p = el.play();
       if (p && p.catch) p.catch(() => { el.muted = true; const q = el.play(); if (q && q.catch) q.catch(() => {}); });
@@ -1032,6 +1036,7 @@ function epgWorkerMain() {
       stream = null;
     }
     function attach(s, c, my) {
+      route = (s.proxied ? 'host proxy' : 'direct') + (s.base ? ', base form' : s.proxied ? ', path form' : '');
       const isFile = /\.(mp4|mkv|webm|mp3|aac|ogg)(\?|$)/i.test(c.url);
       if (window.Hls && Hls.isSupported() && !isFile) {
         const conf = {};
@@ -1043,7 +1048,7 @@ function epgWorkerMain() {
         hls.on(Hls.Events.MANIFEST_PARSED, kick);
         hls.on(Hls.Events.ERROR, (_, d) => {
           if (!d.fatal || my !== token) return;
-          let host = ''; try { host = new URL(d.frag.url, location.href).host; } catch (e) {}
+          let host = ''; try { host = new URL((d.frag && d.frag.url) || d.url, location.href).host; } catch (e) {}
           onError(new Error(d.details + (d.response ? ' HTTP ' + d.response.code : '') + (host ? ' @' + host : '')));
         });
         hls.loadSource(s.base ? c.url : s.url);
@@ -1064,14 +1069,40 @@ function epgWorkerMain() {
     }
     el.onplaying = () => { if (onPlaying) onPlaying(); };
     el.onerror = () => { if (el.getAttribute('src')) onError(new Error('Media error')); };
-    return { open, close };
+    return { open, close, route: () => route };
   }
 
   // ---------- Preview (small player on the right) ----------
   const setPMsg = t => { $('#pmsg').textContent = t || ''; };
-  const pEng = createEngine(pv,
-    e => { info.err = 'Preview: ' + explain(e); info.preview = (sel ? sel.name + ' \u00b7 ' : '') + 'error: ' + explain(e); setPMsg('Preview failed: ' + explain(e) + ' (press the channel again for fullscreen)'); refreshLog(); },
-    () => { setPMsg(''); info.preview = (sel ? sel.name : '') + ' \u00b7 playing'; refreshLog(); });
+  // Headers for the preview; the retry (second try) adds a VLC user-agent when none is configured.
+  function previewHeaders(c, retry) {
+    const h = headersFor(c);
+    if (retry && !h['User-Agent']) h['User-Agent'] = VLC_UA;
+    return h;
+  }
+  function previewError(e) {
+    const c = sel; if (!c) return;
+    const msg = explain(e);
+    if (pTry < 1) { // one automatic retry: gives the provider time to release the old connection, and tries a VLC user-agent
+      pTry++;
+      info.err = 'Preview (retrying): ' + msg;
+      info.preview = c.name + ' \u00b7 retrying' + (cfg.ua ? '' : ' with VLC user-agent');
+      setPMsg('Retrying\u2026');
+      pEng.close(); clearTimeout(pTimer);
+      pTimer = setTimeout(() => { if (sel === c && player.hidden) { pv.muted = pMuted; pEng.open(c, previewHeaders(c, true)); } }, 1500);
+      refreshLog(); return;
+    }
+    info.err = 'Preview: ' + msg;
+    info.preview = c.name + ' \u00b7 error: ' + msg;
+    setPMsg('Preview failed: ' + msg + (/403/.test(msg) ? ' (403: provider refused. User-agent block or connection limit?)' : '') + ' \u2014 fullscreen uses the native player.');
+    refreshLog();
+  }
+  function previewPlaying() {
+    setPMsg('');
+    info.preview = (sel ? sel.name : '') + ' \u00b7 playing' + (pTry ? ' (after retry' + (cfg.ua ? '' : ' with VLC user-agent') + ')' : '');
+    refreshLog();
+  }
+  const pEng = createEngine(pv, previewError, previewPlaying);
   function updatePreviewInfo() {
     const c = sel;
     $('#pph').hidden = !!c;
@@ -1082,11 +1113,19 @@ function epgWorkerMain() {
     im.onerror = () => { im.hidden = true; };
     $('#pName').textContent = c.name; $('#pGrp').textContent = c.group; $('#pNum').textContent = '\u2116 ' + c.num;
   }
-  function startPreview(c) {
+  // Closes the old connection right away, then starts the new one after a short delay
+  // (providers often allow a single connection and release the old one a moment later).
+  function startPreview(c, delay) {
+    clearTimeout(pTimer);
+    pTry = 0;
+    pEng.close();
     setPMsg('Loading\u2026');
     info.preview = c.name + ' (' + hostOf(c.url) + ') \u00b7 loading';
-    pv.muted = pMuted;
-    pEng.open(c, headersFor(c));
+    pTimer = setTimeout(() => {
+      if (sel !== c || !player.hidden) return;
+      pv.muted = pMuted;
+      pEng.open(c, previewHeaders(c, false));
+    }, delay == null ? 350 : delay);
     refreshLog();
   }
   function select(c, noPreview) {
@@ -1141,7 +1180,7 @@ function epgWorkerMain() {
     lastFocus = document.activeElement;
     if (sel !== c) select(c, true);
     cur = view.indexOf(c);
-    pEng.close(); setPMsg(''); info.preview = 'stopped (fullscreen open)'; // providers often allow one connection
+    clearTimeout(pTimer); pEng.close(); setPMsg(''); info.preview = 'stopped (fullscreen open)'; // providers often allow one connection
     player.hidden = false;
     updateTitle(c);
     if (hosted) mhub.setImmersive(true);
@@ -1167,7 +1206,7 @@ function epgWorkerMain() {
     updateDepth();
     if (selBtn) { selBtn.scrollIntoView({ block: 'nearest' }); selBtn.focus(); }
     else if (lastFocus && lastFocus.focus) lastFocus.focus();
-    if (noResume !== true && sel) startPreview(sel); // the preview picks up where fullscreen ended
+    if (noResume !== true && sel) startPreview(sel, 1500); // the preview picks up again once the provider has released the stream
     refreshLog();
   }
   function zap(d) {
