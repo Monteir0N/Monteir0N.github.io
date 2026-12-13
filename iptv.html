@@ -68,15 +68,16 @@ if (!window.mhub) window.mhub = { ready: Promise.resolve(false), hosted: false, 
   #rail button.on{background:var(--acc);color:var(--accfg)} #rail button.on span{color:var(--accmut)}
   #content{flex:1;min-width:0;min-height:0;display:flex}
 
-  /* browse view */
+  /* browse view: the left side (groups + channels) keeps a fixed width, the right side (preview + guide) takes the rest */
   #vBrowse{flex:1;display:flex;gap:10px;padding:10px;min-width:0;min-height:0}
-  #left{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;gap:8px}
+  #left{flex:0 1 620px;min-width:420px;display:flex;flex-direction:column;gap:8px;min-height:0}
   #note{margin:0;color:var(--warn);font-size:13px}
   #sbar{display:flex;gap:8px;flex:none}
   #sbar input{flex:1;min-width:0}
+  #sbar button{white-space:nowrap}
   #lists{flex:1;min-height:0;display:flex;gap:8px}
   .col{background:var(--panel);border-radius:12px;display:flex;flex-direction:column;min-height:0;min-width:0}
-  #gcol{width:230px;flex:none}
+  #gcol{width:220px;flex:none}
   #ccol{flex:1}
   .colh{display:flex;justify-content:space-between;gap:8px;padding:10px 12px;border-bottom:1px solid #0004;color:var(--mut);font-size:13px;flex:none}
   .colh b{color:#eef2f8;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -96,9 +97,9 @@ if (!window.mhub) window.mhub = { ready: Promise.resolve(false), hosted: false, 
   .ch.sel{background:var(--acc);color:var(--accfg)} .ch.sel .now{color:var(--accmut)}
   .empty{padding:14px;color:var(--mut)}
 
-  /* right: preview + guide */
-  #right{width:min(38%,470px);min-width:300px;flex:none;display:flex;flex-direction:column;gap:8px;min-height:0}
-  #pbox{position:relative;aspect-ratio:16/9;background:#000;border-radius:12px;overflow:hidden;flex:none;cursor:pointer}
+  /* right: preview + guide (grows with the window) */
+  #right{flex:1 1 0;min-width:300px;display:flex;flex-direction:column;gap:8px;min-height:0}
+  #pbox{position:relative;width:min(100%,105vh);align-self:center;aspect-ratio:16/9;background:#000;border-radius:12px;overflow:hidden;flex:none;cursor:pointer}
   #pv{width:100%;height:100%;background:#000;object-fit:contain;display:block}
   #pph{position:absolute;inset:0;display:grid;place-items:center;color:var(--mut);padding:12px;text-align:center}
   #pmsg{position:absolute;left:8px;top:8px;background:#000b;padding:4px 8px;border-radius:6px;color:var(--warn);font-size:13px;max-width:58%}
@@ -150,7 +151,9 @@ if (!window.mhub) window.mhub = { ready: Promise.resolve(false), hosted: false, 
     #rail button{min-width:62px}
     #content{display:block}
     #vBrowse{flex-direction:column}
-    #right{order:-1;width:auto;min-width:0}
+    #left{flex:none;min-width:0}
+    #right{order:-1;flex:none;min-width:0}
+    #pbox{width:100%}
     #lists{flex-direction:column}
     #gcol{width:auto}
     #groups{flex:none;flex-direction:row;overflow-x:auto;overflow-y:hidden}
@@ -191,6 +194,7 @@ if (!window.mhub) window.mhub = { ready: Promise.resolve(false), hosted: false, 
           <p id="note" hidden>Not running inside an mHub browser: loading may be blocked by CORS.</p>
           <div id="sbar">
             <input id="q" type="search" placeholder="Search channels or what's on now">
+            <button id="sort" title="Channel order">Sort: A&ndash;Z</button>
             <button id="scope" hidden>Search: on now</button>
           </div>
           <div id="lists">
@@ -380,7 +384,7 @@ function epgWorkerMain() {
 
 (async () => {
   // Bump this on every change so you can verify a new deploy is live (top bar and Log).
-  const VERSION = '2.0.0 \u00b7 2026-12-13';
+  const VERSION = '2.1.0 \u00b7 2026-12-13';
 
   const $ = s => document.querySelector(s);
   $('#ver').textContent = 'v' + VERSION.split(' ')[0];
@@ -463,11 +467,13 @@ function epgWorkerMain() {
   const newId = () => 'p' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
 
   const favs = new Set(parse(await kv.get('favs'), []));
+  let sortMode = (await kv.get('sort')) === 'pl' ? 'pl' : 'az'; // 'az' = alphabetical, 'pl' = playlist order
+  const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 
   // ---------- State ----------
   const st = { playlist: 'idle', epg: 'idle' };                      // drives the status chip
   const info = { playlist: '', epg: '', preview: '', full: '', err: '' }; // current details, shown in the Log (no history)
-  let channels = [], view = [], group = '', query = '', limit = 200, epgMatched = 0, loadToken = 0;
+  let channels = [], sorted = [], view = [], group = '', query = '', limit = 200, epgMatched = 0, loadToken = 0;
   let sel = null, selBtn = null, rowBtns = new Map(), nowEls = [];
   let groupBtns = new Map();
   let lastFocus = null, sid = null, active = null, cur = -1, playbackOff = false, pMuted = false;
@@ -499,6 +505,8 @@ function epgWorkerMain() {
     if (cfg.ua && !h['User-Agent']) h['User-Agent'] = cfg.ua;
     return h;
   }
+  function buildSorted() { sorted = channels.slice().sort((a, b) => collator.compare(a.name, b.name) || a.num - b.num); }
+  function updateSortBtn() { $('#sort').innerHTML = sortMode === 'az' ? 'Sort: A&ndash;Z' : 'Sort: Playlist'; }
 
   // ---------- Top bar, status chip, log ----------
   function stateText() {
@@ -516,6 +524,7 @@ function epgWorkerMain() {
     L.push('State: ' + stateText());
     L.push('');
     L.push(view.length + ' of ' + channels.length + ' channels \u00b7 ' + (info.epg || 'EPG: -'));
+    L.push('Sort: ' + (sortMode === 'az' ? 'alphabetical' : 'playlist order'));
     L.push('');
     L.push('Playlist: ' + (cfg.name || '-') + (cfg.url ? ' (' + hostOf(cfg.url) + ')' : ''));
     L.push('Playlist status: ' + (info.playlist || '-'));
@@ -885,7 +894,7 @@ function epgWorkerMain() {
     if (epgWorker) { epgWorker.terminate(); epgWorker = null; }
     pEng.close(); setPMsg(''); info.preview = '';
     sel = null; selBtn = null; rowBtns = new Map(); nowEls = [];
-    channels = []; view = [];
+    channels = []; sorted = []; view = [];
     epg = new Map(); epgNames = new Map(); epgIds = new Map(); epgMatched = 0; playlistEpg = '';
     st.epg = 'idle'; info.epg = ''; info.playlist = '';
     group = ''; query = ''; $('#q').value = ''; limit = 200;
@@ -911,13 +920,14 @@ function epgWorkerMain() {
       if (!chs.length) throw new Error('No channels found in the playlist');
       chs.forEach((c, i) => { c.num = i + 1; });
       channels = chs;
+      buildSorted();
       st.playlist = 'ok'; info.playlist = channels.length + ' channels loaded';
       buildGroups(); render(); renderTop();
       const first = $('#list .ch'); if (first) first.focus();
       loadEpg(); // in the background; uses the saved guide when it is fresh
     } catch (e) {
       if (my !== loadToken) return;
-      channels = [];
+      channels = []; sorted = [];
       st.playlist = 'fail';
       info.playlist = 'Could not load playlist: ' + explain(e); info.err = info.playlist;
       setListMsg(info.playlist);
@@ -967,7 +977,8 @@ function epgWorkerMain() {
   }
   function render() {
     const q = query.trim().toLowerCase();
-    view = channels.filter(c => groupMatch(c) && matches(c, q));
+    const src = sortMode === 'az' ? sorted : channels; // alphabetical (default) or playlist order
+    view = src.filter(c => groupMatch(c) && matches(c, q));
     const list = $('#list'); list.textContent = ''; nowEls = []; rowBtns = new Map(); selBtn = null;
     const frag = document.createDocumentFragment();
     view.slice(0, limit).forEach(c => {
@@ -1191,6 +1202,12 @@ function epgWorkerMain() {
   $('#rLog').onclick = () => screen('log');
   $('#curList').onclick = showManager;
   $('#q').oninput = e => { query = e.target.value; limit = 200; render(); };
+  $('#sort').onclick = () => {
+    sortMode = sortMode === 'az' ? 'pl' : 'az';
+    kv.set('sort', sortMode);
+    updateSortBtn(); limit = 200; render();
+    $('#list').scrollTop = 0;
+  };
   $('#scope').onclick = () => { scope = scope === 'now' ? 'soon' : 'now'; updateScope(); if (query.trim()) render(); };
   $('#epgRefresh').onclick = () => {
     if (channels.length) { screen('browse'); loadEpg(true); } else load();
@@ -1243,6 +1260,7 @@ function epgWorkerMain() {
   });
 
   // ---------- Go ----------
+  updateSortBtn();
   renderTop();
   renderEpgPanel();
   updatePreviewInfo();
