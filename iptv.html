@@ -208,7 +208,7 @@ if (!window.mhub) window.mhub = { ready: Promise.resolve(false), hosted: false, 
         <div id="left">
           <p id="note" hidden>Not running inside an mHub browser: loading may be blocked by CORS.</p>
           <div id="sbar">
-            <input id="q" type="search" placeholder="Search channels or what's on now">
+            <input id="q" type="search" placeholder="Search channels or what's on now" title="Ignores spaces, dots, dashes and accents. Wrap the search in /slashes/ to use a raw regex.">
             <button id="sort" title="Channel order">Sort: A&ndash;Z</button>
             <button id="scope" hidden>Search: on now</button>
           </div>
@@ -402,7 +402,7 @@ function epgWorkerMain() {
 
 (async () => {
   // Bump this on every change so you can verify a new deploy is live (top bar and Log).
-  const VERSION = '2.5.0 \u00b7 2026-12-13';
+  const VERSION = '2.6.0 \u00b7 2026-12-13';
 
   const $ = s => document.querySelector(s);
   $('#ver').textContent = 'v' + VERSION.split(' ')[0];
@@ -542,6 +542,25 @@ function epgWorkerMain() {
     catch (e) { info.err = 'video.send ' + op + ': ' + ((e && e.message) || e); refreshLog(); return false; }
   }
 
+  // ---------- Search: fuzzy by default, raw regex between /slashes/ ----------
+  // Lower-case and remove accents.
+  const fold = s => (s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  // Builds a tester for the search box text. The tester takes text that is already folded.
+  //   plain text  -> its letters and digits, with any punctuation or spaces allowed between them
+  //                  ("sport tv 1" -> s[^L N]*p[^L N]*o ... so it finds "sport.tv 1" and "sporttv1")
+  //   /pattern/   -> used as a regular expression as written (case-insensitive)
+  function makeMatcher(raw) {
+    const t = (raw || '').trim();
+    if (!t) return null;
+    if (t.length > 2 && t[0] === '/' && t[t.length - 1] === '/') {
+      try { const re = new RegExp(t.slice(1, -1), 'iu'); return s => re.test(s); } catch (e) { /* invalid regex: fall through to the fuzzy search */ }
+    }
+    const chars = [...fold(t).replace(/[^\p{L}\p{N}]/gu, '')];
+    if (!chars.length) { const q = fold(t); return s => s.includes(q); }
+    const re = new RegExp(chars.join('[^\\p{L}\\p{N}]*'), 'u');
+    return s => re.test(s);
+  }
+
   // ---------- Top bar, status chip, log ----------
   function stateText() {
     if (st.playlist === 'idle') return 'No playlist';
@@ -558,7 +577,7 @@ function epgWorkerMain() {
     L.push('State: ' + stateText());
     L.push('');
     L.push(view.length + ' of ' + channels.length + ' channels \u00b7 ' + (info.epg || 'EPG: -'));
-    L.push('Sort: ' + (sortMode === 'az' ? 'alphabetical' : 'playlist order'));
+    L.push('Sort: ' + (sortMode === 'az' ? 'alphabetical' : 'playlist order') + ' \u00b7 Search: ' + (query.trim() ? JSON.stringify(query.trim()) : '-') + (/^\/.+\/$/.test(query.trim()) ? ' (raw regex)' : ' (fuzzy)'));
     L.push('Favorites: ' + favCount() + ' channels \u00b7 Starred groups: ' + (starred.size ? [...starred].join(', ') : '-'));
     L.push('');
     L.push('Playlist: ' + (cfg.name || '-') + (cfg.url ? ' (' + hostOf(cfg.url) + ')' : ''));
@@ -969,7 +988,7 @@ function epgWorkerMain() {
       if (my !== loadToken) return;
       const chs = parseM3U(text, res.url || cfg.url);
       if (!chs.length) throw new Error('No channels found in the playlist');
-      chs.forEach((c, i) => { c.num = i + 1; });
+      chs.forEach((c, i) => { c.num = i + 1; c._n = fold(c.name); });
       const sg = parse(await kv.get('sg:' + pid), []);
       if (my !== loadToken) return;
       starred = new Set(Array.isArray(sg) ? sg : []);
@@ -1037,24 +1056,25 @@ function epgWorkerMain() {
     markGroup(); syncRail();
   }
   // Channel name match, or a programme (on now / in the next 3h) matching title or description.
-  function matches(c, q) {
+  // `m` is a tester made by makeMatcher (null = no search).
+  function matches(c, m) {
     c._hit = null;
-    if (!q) return true;
+    if (!m) return true;
     if (epg.size && c.epgId) {
       const t = Date.now(), until = scope === 'soon' ? t + 3 * 3600e3 : t;
       for (const p of epg.get(c.epgId) || []) {
         if (p.start > until) break;
-        if (p.end > t && (p.title.toLowerCase().includes(q) || p.desc.toLowerCase().includes(q))) { c._hit = p; break; }
+        if (p.end > t && (m(fold(p.title)) || m(fold(p.desc)))) { c._hit = p; break; }
       }
     }
-    return c._hit !== null || c.name.toLowerCase().includes(q);
+    return c._hit !== null || m(c._n || (c._n = fold(c.name)));
   }
   function render() {
-    const q = query.trim().toLowerCase();
+    const m = makeMatcher(query);
     const src = sortMode === 'az' ? sorted : channels; // alphabetical (default) or playlist order
     const base = src.filter(groupMatch);               // every channel of the selected group, in order
     base.forEach((c, i) => { c.dn = i + 1; });         // numbers count inside the group, from 1 (searching does not renumber)
-    view = base.filter(c => matches(c, q));
+    view = base.filter(c => matches(c, m));
     const list = $('#list'); list.textContent = ''; nowEls = []; rowBtns = new Map(); selBtn = null;
     const frag = document.createDocumentFragment();
     view.slice(0, limit).forEach(c => {
