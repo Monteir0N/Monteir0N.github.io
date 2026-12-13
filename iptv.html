@@ -121,6 +121,13 @@ if (!window.mhub) window.mhub = { ready: Promise.resolve(false), hosted: false, 
   .ctime{display:flex;justify-content:space-between;font-size:12px;color:var(--mut);margin-top:6px} .card.now .ctime{color:var(--accmut)}
   .pbar{height:5px;border-radius:3px;background:#0003;margin-top:6px;overflow:hidden} .pbar i{display:block;height:100%;background:#c0392b}
 
+  /* Native preview: the host draws the picture behind the page. The preview box becomes a transparent window;
+     its huge box-shadow paints the page background everywhere else, and the other panels sit above it. */
+  html.nprev,html.nprev body{background:transparent!important}
+  html.nprev #top,html.nprev #rail,html.nprev #left,html.nprev #epgp{position:relative;z-index:2}
+  html.nprev #pbox{background:transparent;box-shadow:0 0 0 100vmax var(--bg);z-index:1}
+  html.nprev #pv{display:none}
+
   /* settings, edit, log */
   #setup,#edit,#vLog{flex:1;min-width:0;overflow:auto;padding:18px;display:grid;gap:12px;align-content:start;max-width:720px;margin:0 auto;width:100%}
   #setup label,#edit label{display:grid;gap:4px;color:var(--mut)}
@@ -227,6 +234,9 @@ if (!window.mhub) window.mhub = { ready: Promise.resolve(false), hosted: false, 
         <div id="plist"></div>
         <button id="addPl">+ Add playlist</button>
         <button id="epgRefresh">Refresh guide now</button>
+        <h3>Preview</h3>
+        <button id="pengBtn">Preview player</button>
+        <p class="mut">Native uses the host's own player inside the preview box. Web uses hls.js through the host's stream proxy.</p>
         <p class="mut">Saved on this device only, never in the uploaded files.</p>
         <p id="verFull" class="mut"></p>
       </section>
@@ -384,7 +394,7 @@ function epgWorkerMain() {
 
 (async () => {
   // Bump this on every change so you can verify a new deploy is live (top bar and Log).
-  const VERSION = '2.2.0 \u00b7 2026-12-13';
+  const VERSION = '2.3.0 \u00b7 2026-12-13';
 
   const $ = s => document.querySelector(s);
   $('#ver').textContent = 'v' + VERSION.split(' ')[0];
@@ -468,16 +478,18 @@ function epgWorkerMain() {
 
   const favs = new Set(parse(await kv.get('favs'), []));
   let sortMode = (await kv.get('sort')) === 'pl' ? 'pl' : 'az'; // 'az' = alphabetical, 'pl' = playlist order
+  let pEngineMode = (await kv.get('peng')) === 'web' ? 'web' : 'native'; // preview player: host's native player or hls.js
   const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 
   // ---------- State ----------
   const st = { playlist: 'idle', epg: 'idle' };                      // drives the status chip
-  const info = { playlist: '', epg: '', preview: '', full: '', err: '' }; // current details, shown in the Log (no history)
+  const info = { playlist: '', epg: '', preview: '', full: '', err: '', pgeo: '' }; // current details, shown in the Log (no history)
   let channels = [], sorted = [], view = [], group = '', query = '', limit = 200, epgMatched = 0, loadToken = 0;
   let sel = null, selBtn = null, rowBtns = new Map(), nowEls = [];
   let groupBtns = new Map();
   let lastFocus = null, sid = null, active = null, cur = -1, playbackOff = false, pMuted = false;
   let pTimer = null, pTry = 0;    // preview start delay and retry counter
+  let pSid = null, pMeta = null, pLast = '', placeRaf = 0; // native preview session, its video size, last zoom sent
   const VLC_UA = 'VLC/3.0.20 LibVLC/3.0.20';
   let playlistEpg = '';           // url-tvg from the playlist header
   let epg = new Map();            // xmltv channel id -> [{start,end,title,desc}]
@@ -509,6 +521,17 @@ function epgWorkerMain() {
   }
   function buildSorted() { sorted = channels.slice().sort((a, b) => collator.compare(a.name, b.name) || a.num - b.num); }
   function updateSortBtn() { $('#sort').innerHTML = sortMode === 'az' ? 'Sort: A&ndash;Z' : 'Sort: Playlist'; }
+  const canNative = () => !!(hosted && mhub.capabilities && mhub.capabilities.includes('video') && mhub.video);
+  const nativePrev = () => canNative() && pEngineMode === 'native';
+  function updatePeng() {
+    $('#pengBtn').textContent = 'Preview player: ' + (nativePrev() ? 'Native (host)' : canNative() ? 'Web (hls.js)' : 'Web (native not available here)');
+    $('#pengBtn').disabled = !canNative();
+  }
+  // Sends one command to the host's native video session.
+  function vsend(s, op, args) {
+    try { mhub.video.send(s, op, args); return true; }
+    catch (e) { info.err = 'video.send ' + op + ': ' + ((e && e.message) || e); refreshLog(); return false; }
+  }
 
   // ---------- Top bar, status chip, log ----------
   function stateText() {
@@ -533,8 +556,9 @@ function epgWorkerMain() {
     const eu = cfg.epg || playlistEpg;
     L.push('EPG source: ' + (eu ? hostOf(eu) + (cfg.epg ? '' : ' (from playlist)') : 'none'));
     L.push('Stream user-agent: ' + (cfg.ua ? cfg.ua : '(not set)') + ' \u00b7 referer: ' + (cfg.referer ? 'set' : '(not set)'));
+    L.push('Preview engine: ' + (nativePrev() ? 'native (host player)' : 'web (hls.js)'));
     L.push('Preview: ' + (info.preview || '-'));
-    L.push('Preview route: ' + (pEng.route() || '-'));
+    L.push(nativePrev() ? 'Preview placement: ' + (info.pgeo || '-') : 'Preview route: ' + (pEng.route() || '-'));
     L.push('Fullscreen: ' + (info.full || '-'));
     L.push('Last error: ' + (info.err || '-'));
     L.push('');
@@ -544,6 +568,7 @@ function epgWorkerMain() {
       L.push('Capabilities: ' + ((mhub.capabilities || []).join(', ') || '-'));
       if (dev.insets) L.push('Insets: top ' + dev.insets.top + ', bottom ' + dev.insets.bottom);
     }
+    L.push('Viewport: ' + innerWidth + 'x' + innerHeight);
     L.push('User agent: ' + navigator.userAgent);
     return L.join('\n');
   }
@@ -571,10 +596,14 @@ function epgWorkerMain() {
     $('#rLog').classList.toggle('on', viewName === 'log');
   }
   function screen(w) { // 'browse' | 'setup' | 'edit' | 'log'
+    const was = viewName;
     viewName = w;
     vBrowse.hidden = w !== 'browse'; setup.hidden = w !== 'setup'; edit.hidden = w !== 'edit'; vLog.hidden = w !== 'log';
     syncRail();
     if (w === 'log') refreshLog();
+    // the preview only plays while the channel browser is on screen
+    if (w !== 'browse' && was === 'browse') { clearTimeout(pTimer); pClose(); setPMsg(''); }
+    else if (w === 'browse' && was !== 'browse' && sel && player.hidden) startPreview(sel, 400);
     updateDepth();
   }
   function back() {
@@ -837,6 +866,7 @@ function epgWorkerMain() {
   }
   function showManager() {
     renderLists();
+    updatePeng();
     $('#epgRefresh').hidden = !lists.length;
     screen('setup');
     const first = $('#plist .ch'); (first || $('#addPl')).focus();
@@ -891,12 +921,17 @@ function epgWorkerMain() {
       else { activeId = ''; kv.set('active', ''); cfg = {}; resetState(); st.playlist = 'idle'; renderTop(); showEdit(null); }
     } else showManager();
   };
+  $('#pengBtn').onclick = () => {
+    pEngineMode = pEngineMode === 'native' ? 'web' : 'native';
+    kv.set('peng', pEngineMode);
+    pClose(); updatePeng(); refreshLog();
+  };
 
   // ---------- Loading the playlist ----------
   function resetState() { // clears everything that belongs to the previously shown playlist
     epgToken++;
     if (epgWorker) { epgWorker.terminate(); epgWorker = null; }
-    clearTimeout(pTimer); pEng.close(); setPMsg(''); info.preview = '';
+    clearTimeout(pTimer); pClose(); setPMsg(''); info.preview = '';
     sel = null; selBtn = null; rowBtns = new Map(); nowEls = [];
     channels = []; sorted = []; view = [];
     epg = new Map(); epgNames = new Map(); epgIds = new Map(); epgMatched = 0; playlistEpg = '';
@@ -1073,12 +1108,50 @@ function epgWorkerMain() {
   }
 
   // ---------- Preview (small player on the right) ----------
+  // Two engines: the host's native player (its picture is placed into the preview box) or hls.js.
   const setPMsg = t => { $('#pmsg').textContent = t || ''; };
   // Headers for the preview; the retry (second try) adds a VLC user-agent when none is configured.
   function previewHeaders(c, retry) {
     const h = headersFor(c);
     if (retry && !h['User-Agent']) h['User-Agent'] = VLC_UA;
     return h;
+  }
+  function pStopNative() {
+    if (pSid) { try { mhub.video.close(pSid); } catch (e) {} }
+    pSid = null; pMeta = null; pLast = '';
+    document.documentElement.classList.remove('nprev');
+  }
+  function pClose() { pEng.close(); pStopNative(); }
+  function pOpen(c, retry) {
+    const h = previewHeaders(c, retry);
+    pv.muted = pMuted;
+    if (nativePrev()) {
+      pEng.close(); pStopNative();
+      pSid = 'p' + Date.now(); pMeta = null; pLast = '';
+      mhub.video.open({ sid: pSid, url: c.url, headers: h, isLive: true, title: c.name, poster: c.logo || undefined, muted: pMuted, volume: 1 });
+      placeNative(true);
+    } else pEng.open(c, h);
+  }
+  // Moves the host's picture (a surface behind the page) into the preview box: scale it down, then shift it.
+  function placeNative(force) {
+    if (!pSid || vBrowse.hidden || !player.hidden) return;
+    const r = $('#pbox').getBoundingClientRect();
+    if (r.width < 10 || r.height < 10) return;
+    const W = innerWidth, H = innerHeight;
+    const a = pMeta && pMeta.width && pMeta.height ? pMeta.width / pMeta.height : 16 / 9;
+    const pw = a > W / H ? W : H * a, ph = a > W / H ? W / a : H;   // size of the picture when not zoomed
+    const s = Math.min(r.width / pw, r.height / ph);
+    const x = r.left + r.width / 2 - W / 2, y = r.top + r.height / 2 - H / 2;
+    const key = s.toFixed(4) + ',' + Math.round(x) + ',' + Math.round(y);
+    if (!force && key === pLast) return;
+    pLast = key;
+    vsend(pSid, 'zoom', { s, x, y });
+    info.pgeo = 'scale ' + s.toFixed(3) + ', offset ' + Math.round(x) + ',' + Math.round(y) + ' px \u00b7 box ' + Math.round(r.width) + 'x' + Math.round(r.height) + ' at ' + Math.round(r.left) + ',' + Math.round(r.top) + ' \u00b7 video ' + (pMeta && pMeta.width ? pMeta.width + 'x' + pMeta.height : 'size unknown (assuming 16:9)');
+    refreshLog();
+  }
+  function schedPlace(force) {
+    if (!pSid || placeRaf) return;
+    placeRaf = requestAnimationFrame(() => { placeRaf = 0; placeNative(force); });
   }
   function previewError(e) {
     const c = sel; if (!c) return;
@@ -1088,21 +1161,28 @@ function epgWorkerMain() {
       info.err = 'Preview (retrying): ' + msg;
       info.preview = c.name + ' \u00b7 retrying' + (cfg.ua ? '' : ' with VLC user-agent');
       setPMsg('Retrying\u2026');
-      pEng.close(); clearTimeout(pTimer);
-      pTimer = setTimeout(() => { if (sel === c && player.hidden) { pv.muted = pMuted; pEng.open(c, previewHeaders(c, true)); } }, 1500);
+      pClose(); clearTimeout(pTimer);
+      pTimer = setTimeout(() => { if (sel === c && player.hidden && !vBrowse.hidden) pOpen(c, true); }, 1500);
       refreshLog(); return;
     }
     info.err = 'Preview: ' + msg;
     info.preview = c.name + ' \u00b7 error: ' + msg;
-    setPMsg('Preview failed: ' + msg + (/403/.test(msg) ? ' (403: provider refused. User-agent block or connection limit?)' : '') + ' \u2014 fullscreen uses the native player.');
+    setPMsg('Preview failed: ' + msg + (/403/.test(msg) ? ' (403: provider refused. User-agent block or connection limit?)' : '') + ' \u2014 press the channel again for fullscreen.');
     refreshLog();
   }
   function previewPlaying() {
     setPMsg('');
-    info.preview = (sel ? sel.name : '') + ' \u00b7 playing' + (pTry ? ' (after retry' + (cfg.ua ? '' : ' with VLC user-agent') + ')' : '');
+    info.preview = (sel ? sel.name : '') + ' \u00b7 playing' + (nativePrev() ? ' (native)' : '') + (pTry ? ' (after retry' + (cfg.ua ? '' : ' with VLC user-agent') + ')' : '');
     refreshLog();
   }
   const pEng = createEngine(pv, previewError, previewPlaying);
+  function onNativePreview(d) { // events of the native preview session
+    if (d.ev === 'meta') { pMeta = { width: d.width, height: d.height }; schedPlace(true); }
+    else if (d.ev === 'frame') { document.documentElement.classList.add('nprev'); schedPlace(true); previewPlaying(); }
+    else if (d.ev === 'playing') previewPlaying();
+    else if (d.ev === 'waiting') setPMsg('Loading\u2026');
+    else if (d.ev === 'error') previewError(new Error(d.message || 'native player error'));
+  }
   function updatePreviewInfo() {
     const c = sel;
     $('#pph').hidden = !!c;
@@ -1118,13 +1198,12 @@ function epgWorkerMain() {
   function startPreview(c, delay) {
     clearTimeout(pTimer);
     pTry = 0;
-    pEng.close();
+    pClose();
     setPMsg('Loading\u2026');
     info.preview = c.name + ' (' + hostOf(c.url) + ') \u00b7 loading';
     pTimer = setTimeout(() => {
-      if (sel !== c || !player.hidden) return;
-      pv.muted = pMuted;
-      pEng.open(c, previewHeaders(c, false));
+      if (sel !== c || !player.hidden || vBrowse.hidden) return;
+      pOpen(c, false);
     }, delay == null ? 350 : delay);
     refreshLog();
   }
@@ -1138,10 +1217,15 @@ function epgWorkerMain() {
   $('#pmute').onclick = e => {
     e.stopPropagation();
     pMuted = !pMuted; pv.muted = pMuted;
+    if (pSid) vsend(pSid, 'muted', { m: pMuted });
     $('#pmute').innerHTML = pMuted ? '&#128263;' : '&#128266;';
   };
   $('#pfull').onclick = e => { e.stopPropagation(); if (sel) openFull(sel); };
   $('#pbox').onclick = e => { if (e.target.closest('button')) return; if (sel) openFull(sel); };
+  // keep the native picture glued to the preview box when the layout changes
+  if (window.ResizeObserver) new ResizeObserver(() => schedPlace()).observe($('#pbox'));
+  addEventListener('resize', () => schedPlace());
+  addEventListener('scroll', () => schedPlace(), true);
 
   // ---------- Fullscreen player ----------
   const setMsg = t => { $('#msg').textContent = t || ''; };
@@ -1180,7 +1264,7 @@ function epgWorkerMain() {
     lastFocus = document.activeElement;
     if (sel !== c) select(c, true);
     cur = view.indexOf(c);
-    clearTimeout(pTimer); pEng.close(); setPMsg(''); info.preview = 'stopped (fullscreen open)'; // providers often allow one connection
+    clearTimeout(pTimer); pClose(); setPMsg(''); info.preview = 'stopped (fullscreen open)'; // providers often allow one connection
     player.hidden = false;
     updateTitle(c);
     if (hosted) mhub.setImmersive(true);
@@ -1206,7 +1290,7 @@ function epgWorkerMain() {
     updateDepth();
     if (selBtn) { selBtn.scrollIntoView({ block: 'nearest' }); selBtn.focus(); }
     else if (lastFocus && lastFocus.focus) lastFocus.focus();
-    if (noResume !== true && sel) startPreview(sel, 1500); // the preview picks up again once the provider has released the stream
+    if (noResume !== true && sel && viewName === 'browse') startPreview(sel, 1500); // the preview picks up again once the provider has released the stream
     refreshLog();
   }
   function zap(d) {
@@ -1221,9 +1305,11 @@ function epgWorkerMain() {
   // Events from the host: device insets, whether playback is switched off, native player state.
   addEventListener('mhubupdate', e => {
     const d = e.detail;
-    if (d.kind === 'device') { applyInsets(); return; }
+    if (d.kind === 'device') { applyInsets(); schedPlace(true); return; }
     if (d.kind === 'lock') { playbackOff = d.locked || d.playback === false; return; }
-    if (d.kind !== 'video' || d.sid !== sid) return;
+    if (d.kind !== 'video') return;
+    if (pSid && d.sid === pSid) { onNativePreview(d); return; }
+    if (d.sid !== sid) return;
     if (d.ev === 'frame') { document.documentElement.classList.add('native'); setMsg(''); if (active) { info.full = active.c.name + ' \u00b7 playing (native)'; refreshLog(); } }
     else if (d.ev === 'playing') setMsg('');
     else if (d.ev === 'waiting') setMsg('Loading\u2026');
@@ -1269,7 +1355,7 @@ function epgWorkerMain() {
   // Clock, "now" labels, guide panel and fullscreen title stay current; the guide refreshes every 6 hours
   // (not while a channel is open fullscreen).
   tickClock(); setInterval(tickClock, 10000);
-  setInterval(() => { updateNowEls(); renderEpgPanel(); if (active) updateTitle(active.c); }, 30000);
+  setInterval(() => { updateNowEls(); renderEpgPanel(); if (active) updateTitle(active.c); schedPlace(); }, 30000);
   setInterval(() => { if (channels.length && player.hidden) loadEpg(true); }, 6 * 3600e3);
 
   // D-pad: arrow keys move focus spatially; Back closes the player or goes up one screen.
@@ -1300,6 +1386,7 @@ function epgWorkerMain() {
 
   // ---------- Go ----------
   updateSortBtn();
+  updatePeng();
   renderTop();
   renderEpgPanel();
   updatePreviewInfo();
