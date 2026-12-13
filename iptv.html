@@ -44,6 +44,7 @@ if (!window.mhub) window.mhub = { ready: Promise.resolve(false), hosted: false, 
   input{background:var(--card);border:2px solid transparent;border-radius:10px;padding:10px 14px;width:100%}
   header{display:flex;gap:8px;padding:12px;position:sticky;top:0;background:var(--bg);z-index:2}
   header input{flex:1;min-width:0}
+  #settingsBtn{max-width:40%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   #groups{display:flex;gap:8px;overflow-x:auto;padding:0 12px 8px}
   #groups button{white-space:nowrap;border-radius:99px;padding:6px 14px}
   #groups button.on{background:var(--acc);color:#04202e}
@@ -57,8 +58,10 @@ if (!window.mhub) window.mhub = { ready: Promise.resolve(false), hosted: false, 
   .ch .now{color:var(--mut);font-size:13px}
   .ch .now:empty{display:none}
   .ch small{color:var(--mut);max-width:30%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  #setup{max-width:560px;margin:0 auto;padding:24px 12px;display:grid;gap:12px}
-  #setup label{display:grid;gap:4px;color:var(--mut)}
+  #setup,#edit{max-width:560px;margin:0 auto;padding:24px 12px;display:grid;gap:12px}
+  #setup label,#edit label{display:grid;gap:4px;color:var(--mut)}
+  #plist{display:grid;gap:8px}
+  #eErr{color:#ff8a8a;margin:0}
   #ver{color:var(--mut);font-size:13px;text-align:center;margin:8px 0 0}
   #player{position:fixed;inset:0;background:#000;z-index:10}
   #video{width:100%;height:100%;background:#000}
@@ -81,7 +84,7 @@ if (!window.mhub) window.mhub = { ready: Promise.resolve(false), hosted: false, 
     <input id="q" type="search" placeholder="Search channels or what's on now">
     <button id="scope" hidden>Search: on now</button>
     <button id="reload">Reload</button>
-    <button id="settingsBtn">Settings</button>
+    <button id="settingsBtn">Playlists</button>
   </header>
   <nav id="groups"></nav>
   <p id="note" hidden>Not running inside an mHub browser: loading may be blocked by CORS.</p>
@@ -89,20 +92,34 @@ if (!window.mhub) window.mhub = { ready: Promise.resolve(false), hosted: false, 
   <div id="list"></div>
 </main>
 
+<!-- Playlist manager -->
 <section id="setup" hidden>
-  <h2>Private IPTV</h2>
-  <label>Playlist URL (.m3u / .m3u8)
-    <input id="url" type="url" placeholder="https://example.com/my-private-list.m3u8"></label>
-  <label>EPG URL, XMLTV (.xml or .xml.gz, optional)
-    <input id="epg" type="url" placeholder="https://example.com/epg.xml.gz"></label>
-  <label>Stream Referer (optional)
-    <input id="referer" type="text" placeholder="https://provider.example/"></label>
-  <label>Stream User-Agent (optional)
-    <input id="ua" type="text" placeholder="VLC/3.0.20"></label>
-  <button id="save">Save and load</button>
+  <h2>Playlists</h2>
+  <div id="plist"></div>
+  <button id="addPl">+ Add playlist</button>
   <button id="epgRefresh">Refresh guide now</button>
+  <button id="plBack">Back to channels</button>
   <p style="color:var(--mut)">Saved on this device only, never in the uploaded files.</p>
   <p id="ver"></p>
+</section>
+
+<!-- Add / edit one playlist -->
+<section id="edit" hidden>
+  <h2 id="eTitle">Add playlist</h2>
+  <label>Name
+    <input id="eName" type="text" placeholder="e.g. Home IPTV"></label>
+  <label>Playlist URL (.m3u / .m3u8)
+    <input id="eUrl" type="url" placeholder="https://example.com/my-private-list.m3u8"></label>
+  <label>EPG URL, XMLTV (.xml or .xml.gz, optional)
+    <input id="eEpg" type="url" placeholder="https://example.com/epg.xml.gz"></label>
+  <label>Stream Referer (optional)
+    <input id="eRef" type="text" placeholder="https://provider.example/"></label>
+  <label>Stream User-Agent (optional)
+    <input id="eUa" type="text" placeholder="VLC/3.0.20"></label>
+  <p id="eErr"></p>
+  <button id="eSave">Save</button>
+  <button id="eCancel">Cancel</button>
+  <button id="eDel" hidden>Delete playlist</button>
 </section>
 
 <section id="player" hidden>
@@ -227,8 +244,8 @@ function epgWorkerMain() {
 }
 
 (async () => {
-  // Bump this on every change so you can verify a new deploy is live (shown in Settings).
-  const VERSION = '1.8.0 \u00b7 2026-12-12';
+  // Bump this on every change so you can verify a new deploy is live (shown in the playlist manager).
+  const VERSION = '1.9.0 \u00b7 2026-12-13';
 
   const $ = s => document.querySelector(s);
   $('#ver').textContent = 'Version ' + VERSION;
@@ -256,7 +273,7 @@ function epgWorkerMain() {
     }
   };
 
-  // Big data (the parsed guide) goes to IndexedDB; any failure just means no cache.
+  // Big data (the parsed guides) goes to IndexedDB; any failure just means no cache.
   function idbOpen() {
     return new Promise((res, rej) => {
       const r = indexedDB.open('private-iptv', 1);
@@ -284,8 +301,32 @@ function epgWorkerMain() {
       });
     } catch (e) {}
   }
+  async function idbDel(k) {
+    try {
+      const db = await idbOpen();
+      await new Promise((res, rej) => {
+        const t = db.transaction('kv', 'readwrite');
+        t.objectStore('kv').delete(k);
+        t.oncomplete = res; t.onerror = () => rej(t.error);
+      });
+    } catch (e) {}
+  }
 
-  let cfg = parse(await kv.get('cfg'), {});
+  // ---------- Playlists (several, each with its own EPG) ----------
+  let lists = parse(await kv.get('lists'), null);
+  if (!Array.isArray(lists)) { // first run of 1.9: carry over the single playlist from older versions
+    const old = parse(await kv.get('cfg'), {});
+    lists = old.url ? [{ id: 'p1', name: 'My playlist', url: old.url, epg: old.epg || '', referer: old.referer || '', ua: old.ua || '' }] : [];
+    await kv.set('lists', JSON.stringify(lists));
+  }
+  let activeId = (await kv.get('active')) || '';
+  if (!lists.some(p => p.id === activeId)) activeId = lists[0] ? lists[0].id : '';
+  let cfg = lists.find(p => p.id === activeId) || {}; // the active playlist
+  const saveLists = () => kv.set('lists', JSON.stringify(lists));
+  const newId = () => 'p' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+  const updatePlBtn = () => { $('#settingsBtn').textContent = '\u2630 ' + (cfg.name || 'Playlists'); };
+  updatePlBtn();
+
   const favs = new Set(parse(await kv.get('favs'), []));
   let channels = [], view = [], group = '', query = '', limit = 200;
   let cur = -1, hls = null, stream = null, token = 0, active = null, lastFocus = null;
@@ -296,7 +337,8 @@ function epgWorkerMain() {
   let epgNames = new Map();       // normalized name -> xmltv channel id
   let epgIds = new Map();         // lowercase xmltv id -> xmltv channel id
   let epgNote = '', epgToken = 0, epgWorker = null, scope = 'now', nowEls = [];
-  const main = $('#main'), setup = $('#setup'), player = $('#player'), video = $('#video');
+  let editId = null, delArmed = false;
+  const main = $('#main'), setup = $('#setup'), edit = $('#edit'), player = $('#player'), video = $('#video');
   const FAV = '\u2605';
 
   // ---------- Time / EPG helpers ----------
@@ -370,6 +412,7 @@ function epgWorkerMain() {
     const url = cfg.epg || playlistEpg;
     if (!url) { epg = new Map(); epgNote = ''; updateScope(); updateNowEls(); setStatus(); return; }
 
+    const pid = activeId, ck = 'epg:' + pid; // each playlist keeps its own saved guide
     const want = {
       ids: [...new Set(channels.map(c => c.tvgId.toLowerCase()).filter(Boolean))],
       names: [...new Set(channels.map(c => norm(c.name)).filter(Boolean))]
@@ -378,7 +421,8 @@ function epgWorkerMain() {
 
     // 1) Show the saved guide immediately if there is one.
     let hadCache = false;
-    const cached = await idbGet('epg');
+    let cached = await idbGet(ck);
+    if (!cached && pid === 'p1') cached = await idbGet('epg'); // guide saved by version 1.8 and older
     if (my !== epgToken) return;
     if (cached && cached.url === url && cached.data) {
       hadCache = true;
@@ -455,7 +499,7 @@ function epgWorkerMain() {
         ' \u00b7 ' + (size / 1048576).toFixed(1) + ' MB' +
         ' \u00b7 download ' + secs(tDl) + ', parse ' + secs(tParse) + ' (' + mode + ')' +
         (why.length ? ' [' + why.join('; ') + ']' : '');
-      idbSet('epg', { url, sig, at: Date.now(), data: r }); // saved for next time
+      idbSet(ck, { url, sig, at: Date.now(), data: r }); // saved for next time
     } catch (e) {
       if (my !== epgToken) return;
       if (!hadCache) epg = new Map();
@@ -502,34 +546,124 @@ function epgWorkerMain() {
   }
 
   // ---------- Screens and back handling ----------
-  const depth = () => !player.hidden ? 1 : (!setup.hidden && channels.length ? 1 : 0);
+  const depth = () => !player.hidden ? 1 : ((!edit.hidden || !setup.hidden) && lists.length ? 1 : 0);
   const updateDepth = () => { if (hosted) mhub.setBackHandler(depth()); };
-  function showMain() { setup.hidden = true; main.hidden = false; updateDepth(); }
-  function showSetup() {
-    $('#url').value = cfg.url || ''; $('#epg').value = cfg.epg || '';
-    $('#referer').value = cfg.referer || ''; $('#ua').value = cfg.ua || '';
-    main.hidden = true; setup.hidden = false; updateDepth(); $('#url').focus();
+  function screen(w) { // 'main' | 'setup' (playlist manager) | 'edit'
+    main.hidden = w !== 'main'; setup.hidden = w !== 'setup'; edit.hidden = w !== 'edit';
+    updateDepth();
   }
   function back() {
     if (!player.hidden) closePlayer();
-    else if (!setup.hidden && channels.length) showMain();
+    else if (!edit.hidden) { if (lists.length) showManager(); }
+    else if (!setup.hidden) { if (lists.length) screen('main'); }
     updateDepth();
   }
   addEventListener('mhubback', back);
 
+  // ---------- Playlist manager ----------
+  function renderLists() {
+    const box = $('#plist'); box.textContent = '';
+    if (!lists.length) {
+      const p = document.createElement('p'); p.style.color = 'var(--mut)'; p.textContent = 'No playlists yet.'; box.append(p);
+      return;
+    }
+    for (const p of lists) {
+      const row = document.createElement('div'); row.className = 'row';
+      const b = document.createElement('button'); b.className = 'ch';
+      const t = document.createElement('div'); t.className = 'txt';
+      const nm = document.createElement('span'); nm.className = 'nm';
+      nm.textContent = (p.id === activeId ? '\u25cf ' : '') + p.name;
+      const sub = document.createElement('span'); sub.className = 'now';
+      let host = ''; try { host = new URL(p.url).hostname; } catch (e) {}
+      sub.textContent = host + (p.epg ? ' \u00b7 EPG' : '');
+      t.append(nm, sub); b.append(t);
+      b.onclick = () => { if (p.id === activeId && channels.length) screen('main'); else openList(p.id); };
+      const ed = document.createElement('button'); ed.className = 'star'; ed.textContent = 'Edit';
+      ed.onclick = () => showEdit(p.id);
+      row.append(b, ed); box.append(row);
+    }
+  }
+  function showManager() {
+    renderLists();
+    $('#plBack').hidden = !lists.length;
+    $('#epgRefresh').hidden = !lists.length;
+    screen('setup');
+    const first = $('#plist .ch'); (first || $('#addPl')).focus();
+  }
+  function showEdit(id) {
+    editId = id; delArmed = false;
+    const p = id ? lists.find(x => x.id === id) : null;
+    $('#eTitle').textContent = p ? 'Edit playlist' : 'Add playlist';
+    $('#eName').value = p ? p.name : ''; $('#eUrl').value = p ? p.url : '';
+    $('#eEpg').value = p ? (p.epg || '') : ''; $('#eRef').value = p ? (p.referer || '') : ''; $('#eUa').value = p ? (p.ua || '') : '';
+    $('#eErr').textContent = '';
+    $('#eDel').hidden = !p; $('#eDel').textContent = 'Delete playlist';
+    $('#eCancel').hidden = !lists.length;
+    screen('edit');
+    $('#eName').focus();
+  }
+  function openList(id) { // make a playlist the active one and load it
+    activeId = id; kv.set('active', id);
+    cfg = lists.find(p => p.id === id) || {};
+    updatePlBtn();
+    load();
+  }
+  $('#addPl').onclick = () => showEdit(null);
+  $('#plBack').onclick = () => screen('main');
+  $('#eCancel').onclick = () => { if (lists.length) showManager(); };
+  $('#eSave').onclick = async () => {
+    const err = m => { $('#eErr').textContent = m; };
+    const url = $('#eUrl').value.trim();
+    if (!url) { err('Playlist URL is required.'); return; }
+    try { new URL(url); } catch (e) { err('The playlist URL does not look valid.'); return; }
+    const epgUrl = $('#eEpg').value.trim();
+    if (epgUrl) { try { new URL(epgUrl); } catch (e) { err('The EPG URL does not look valid.'); return; } }
+    let name = $('#eName').value.trim();
+    if (!name) { try { name = new URL(url).hostname; } catch (e) { name = 'Playlist'; } }
+    const old = editId ? lists.find(x => x.id === editId) : null;
+    const np = { id: old ? old.id : newId(), name, url, epg: epgUrl, referer: $('#eRef').value.trim(), ua: $('#eUa').value.trim() };
+    if (old) lists[lists.indexOf(old)] = np; else lists.push(np);
+    await saveLists();
+    if (!old) { openList(np.id); return; }
+    if (np.id === activeId) {
+      const same = old.url === np.url && (old.epg || '') === np.epg && (old.referer || '') === np.referer && (old.ua || '') === np.ua;
+      cfg = np; updatePlBtn();
+      if (same) showManager(); else load();
+    } else showManager();
+  };
+  $('#eDel').onclick = async () => {
+    if (!delArmed) { delArmed = true; $('#eDel').textContent = 'Press again to confirm delete'; return; }
+    const id = editId;
+    lists = lists.filter(p => p.id !== id);
+    await saveLists();
+    idbDel('epg:' + id);
+    if (id === activeId) {
+      if (lists.length) openList(lists[0].id);
+      else { activeId = ''; kv.set('active', ''); cfg = {}; resetState(); updatePlBtn(); showEdit(null); }
+    } else showManager();
+  };
+
   // ---------- Loading ----------
+  function resetState() { // clears everything that belongs to the previously shown playlist
+    epgToken++;
+    if (epgWorker) { epgWorker.terminate(); epgWorker = null; }
+    channels = []; view = []; nowEls = [];
+    epg = new Map(); epgNames = new Map(); epgIds = new Map(); epgNote = ''; playlistEpg = '';
+    group = ''; query = ''; $('#q').value = ''; limit = 200;
+    updateScope();
+  }
   async function load() {
-    if (!cfg.url) { showSetup(); return; }
-    showMain();
-    $('#note').hidden = hosted;
+    resetState();
     $('#list').textContent = ''; $('#groups').textContent = '';
+    if (!cfg.url) { if (lists.length) showManager(); else showEdit(null); return; }
+    screen('main');
+    $('#note').hidden = hosted;
     $('#status').textContent = 'Loading playlist\u2026';
     try {
       const res = await mhub.fetch(cfg.url);
       if (!res.ok) throw new Error('Playlist HTTP ' + res.status);
       channels = parseM3U(await res.text(), res.url || cfg.url);
       if (!channels.length) throw new Error('No channels found in the playlist');
-      group = ''; query = ''; $('#q').value = ''; limit = 200;
       renderGroups(); render();
       const first = $('.ch'); if (first) first.focus();
       loadEpg(); // in the background; uses the saved guide when it is fresh
@@ -692,7 +826,7 @@ function epgWorkerMain() {
   }
   function closePlayer() {
     stop(); active = null; setMsg('');
-    if (setup.hidden) main.hidden = false;
+    if (setup.hidden && edit.hidden) main.hidden = false;
     player.hidden = true;
     if (hosted) mhub.setImmersive(false);
     updateDepth();
@@ -724,19 +858,11 @@ function epgWorkerMain() {
   $('#next').onclick = () => zap(1);
   $('#close').onclick = closePlayer;
   $('#reload').onclick = load;
-  $('#settingsBtn').onclick = showSetup;
+  $('#settingsBtn').onclick = showManager;
   $('#q').oninput = e => { query = e.target.value; limit = 200; render(); };
   $('#scope').onclick = () => { scope = scope === 'now' ? 'soon' : 'now'; updateScope(); if (query.trim()) render(); };
-  $('#save').onclick = async () => {
-    cfg = {
-      url: $('#url').value.trim(), epg: $('#epg').value.trim(),
-      referer: $('#referer').value.trim(), ua: $('#ua').value.trim()
-    };
-    await kv.set('cfg', JSON.stringify(cfg));
-    load();
-  };
   $('#epgRefresh').onclick = () => {
-    if (channels.length) { showMain(); loadEpg(true); } else load();
+    if (channels.length) { screen('main'); loadEpg(true); } else load();
   };
   if (hosted) mhub.setSearch({
     placeholder: 'Search channels or what\u2019s on now',
@@ -748,7 +874,7 @@ function epgWorkerMain() {
   setInterval(() => { updateNowEls(); if (active) updateTitle(active.c); }, 60000);
   setInterval(() => { if (channels.length && player.hidden) loadEpg(true); }, 6 * 3600e3);
 
-  // D-pad: arrow keys move focus spatially; Back closes the player or settings.
+  // D-pad: arrow keys move focus spatially; Back closes the player or goes up one screen.
   addEventListener('keydown', e => {
     const isBack = ['Escape', 'GoBack', 'BrowserBack', 'XF86Back'].includes(e.key) ||
       [10009, 461].includes(e.keyCode) ||
@@ -757,7 +883,7 @@ function epgWorkerMain() {
     const dirs = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
     const d = dirs[e.key]; if (!d) return;
     if (e.target.tagName === 'INPUT' && d[1] === 0) return; // keep caret movement
-    const root = !player.hidden ? player : !setup.hidden ? setup : main;
+    const root = !player.hidden ? player : !edit.hidden ? edit : !setup.hidden ? setup : main;
     const els = [...root.querySelectorAll('button,input')].filter(el => !el.disabled && el.getClientRects().length);
     const here = els.includes(document.activeElement) ? document.activeElement : null;
     if (!here) { if (els[0]) { e.preventDefault(); els[0].focus(); } return; }
