@@ -77,15 +77,18 @@ if (!window.mhub) window.mhub = { ready: Promise.resolve(false), hosted: false, 
   #sbar button{white-space:nowrap}
   #lists{flex:1;min-height:0;display:flex;gap:8px}
   .col{background:var(--panel);border-radius:12px;display:flex;flex-direction:column;min-height:0;min-width:0}
-  #gcol{width:220px;flex:none}
+  #gcol{width:240px;flex:none}
   #ccol{flex:1}
   .colh{display:flex;justify-content:space-between;gap:8px;padding:10px 12px;border-bottom:1px solid #0004;color:var(--mut);font-size:13px;flex:none}
   .colh b{color:#eef2f8;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   #groups,#list{flex:1;overflow-y:auto;padding:8px;display:flex;flex-direction:column;gap:6px;min-height:0}
-  .grp{display:flex;flex-direction:column;align-items:flex-start;text-align:left;width:100%;flex:none}
+  .grow{display:flex;gap:6px;flex:none}
+  .grp{display:flex;flex-direction:column;align-items:flex-start;text-align:left;flex:1;min-width:0}
   .grp span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
   .grp small{color:var(--mut)}
   .grp.on{background:var(--acc);color:var(--accfg)} .grp.on small{color:var(--accmut)}
+  .gstar{padding:6px 10px;color:var(--acc)}
+  .heart{color:#ff7a90}
   .row{display:flex;gap:6px;flex:none}
   .ch{flex:1;display:flex;align-items:center;gap:10px;text-align:left;min-width:0}
   .ch img{width:36px;height:36px;object-fit:contain;border-radius:6px;background:#0003;flex:none}
@@ -164,7 +167,7 @@ if (!window.mhub) window.mhub = { ready: Promise.resolve(false), hosted: false, 
     #lists{flex-direction:column}
     #gcol{width:auto}
     #groups{flex:none;flex-direction:row;overflow-x:auto;overflow-y:hidden}
-    .grp{width:auto;white-space:nowrap;min-width:110px}
+    .grp{white-space:nowrap;min-width:110px}
     #list{flex:none;max-height:60vh}
     #ccol{min-height:200px}
     #epgp{flex:none}
@@ -188,7 +191,7 @@ if (!window.mhub) window.mhub = { ready: Promise.resolve(false), hosted: false, 
   <div id="body">
     <nav id="rail">
       <button id="rAll" title="All channels"><em>&#128250;</em><span>All</span></button>
-      <button id="rFav" title="Favorites"><em>&#9733;</em><span>Favorites</span></button>
+      <button id="rFav" title="Favorites"><em>&#9829;</em><span>Favorites</span></button>
       <button id="rReload" title="Reload playlist"><em>&#10227;</em><span>Reload</span></button>
       <button id="rSet" title="Settings and playlists"><em>&#9881;</em><span>Settings</span></button>
       <button id="rLog" title="Log"><em>&#128203;</em><span>Log</span></button>
@@ -394,7 +397,7 @@ function epgWorkerMain() {
 
 (async () => {
   // Bump this on every change so you can verify a new deploy is live (top bar and Log).
-  const VERSION = '2.3.0 \u00b7 2026-12-13';
+  const VERSION = '2.4.0 \u00b7 2026-12-13';
 
   const $ = s => document.querySelector(s);
   $('#ver').textContent = 'v' + VERSION.split(' ')[0];
@@ -485,6 +488,7 @@ function epgWorkerMain() {
   const st = { playlist: 'idle', epg: 'idle' };                      // drives the status chip
   const info = { playlist: '', epg: '', preview: '', full: '', err: '', pgeo: '' }; // current details, shown in the Log (no history)
   let channels = [], sorted = [], view = [], group = '', query = '', limit = 200, epgMatched = 0, loadToken = 0;
+  let starred = new Set();        // starred group names of the active playlist (shown at the top of the groups list)
   let sel = null, selBtn = null, rowBtns = new Map(), nowEls = [];
   let groupBtns = new Map();
   let lastFocus = null, sid = null, active = null, cur = -1, playbackOff = false, pMuted = false;
@@ -497,7 +501,7 @@ function epgWorkerMain() {
   let epgIds = new Map();         // lowercase xmltv id -> xmltv channel id
   let epgToken = 0, epgWorker = null, scope = 'now';
   let editId = null, delArmed = false, viewName = 'browse';
-  const NOGROUP = '\u0001', FAV = '\u2605';
+  const NOGROUP = '\u0001', FAV = '\u2665';
   const app = $('#app'), vBrowse = $('#vBrowse'), setup = $('#setup'), edit = $('#edit'), vLog = $('#vLog');
   const player = $('#player'), video = $('#video'), pv = $('#pv');
 
@@ -550,6 +554,7 @@ function epgWorkerMain() {
     L.push('');
     L.push(view.length + ' of ' + channels.length + ' channels \u00b7 ' + (info.epg || 'EPG: -'));
     L.push('Sort: ' + (sortMode === 'az' ? 'alphabetical' : 'playlist order'));
+    L.push('Favorites: ' + favCount() + ' channels \u00b7 Starred groups: ' + (starred.size ? [...starred].join(', ') : '-'));
     L.push('');
     L.push('Playlist: ' + (cfg.name || '-') + (cfg.url ? ' (' + hostOf(cfg.url) + ')' : ''));
     L.push('Playlist status: ' + (info.playlist || '-'));
@@ -916,6 +921,7 @@ function epgWorkerMain() {
     lists = lists.filter(p => p.id !== id);
     await saveLists();
     idbDel('epg:' + id);
+    kv.set('sg:' + id, '[]'); // forget its starred groups
     if (id === activeId) {
       if (lists.length) openList(lists[0].id);
       else { activeId = ''; kv.set('active', ''); cfg = {}; resetState(); st.playlist = 'idle'; renderTop(); showEdit(null); }
@@ -933,7 +939,7 @@ function epgWorkerMain() {
     if (epgWorker) { epgWorker.terminate(); epgWorker = null; }
     clearTimeout(pTimer); pClose(); setPMsg(''); info.preview = '';
     sel = null; selBtn = null; rowBtns = new Map(); nowEls = [];
-    channels = []; sorted = []; view = [];
+    channels = []; sorted = []; view = []; starred = new Set();
     epg = new Map(); epgNames = new Map(); epgIds = new Map(); epgMatched = 0; playlistEpg = '';
     st.epg = 'idle'; info.epg = ''; info.playlist = '';
     group = ''; query = ''; $('#q').value = ''; limit = 200;
@@ -944,6 +950,7 @@ function epgWorkerMain() {
   function setListMsg(t) { const l = $('#list'); l.textContent = ''; l.append(mk('div', 'empty', t)); }
   async function load() {
     const my = ++loadToken;
+    const pid = activeId;
     resetState();
     if (!cfg.url) { st.playlist = 'idle'; renderTop(); if (lists.length) showManager(); else showEdit(null); return; }
     st.playlist = 'loading'; info.playlist = 'Loading playlist\u2026'; renderTop();
@@ -958,6 +965,9 @@ function epgWorkerMain() {
       const chs = parseM3U(text, res.url || cfg.url);
       if (!chs.length) throw new Error('No channels found in the playlist');
       chs.forEach((c, i) => { c.num = i + 1; });
+      const sg = parse(await kv.get('sg:' + pid), []);
+      if (my !== loadToken) return;
+      starred = new Set(Array.isArray(sg) ? sg : []);
       channels = chs;
       buildSorted();
       st.playlist = 'ok'; info.playlist = channels.length + ' channels loaded';
@@ -982,21 +992,40 @@ function epgWorkerMain() {
     group = g; limit = 200; markGroup(); syncRail(); render();
     $('#list').scrollTop = 0;
   }
+  function toggleStar(g) { // star or un-star a group; starred groups sit at the top, below Favorites
+    starred.has(g) ? starred.delete(g) : starred.add(g);
+    kv.set('sg:' + activeId, JSON.stringify([...starred]));
+    buildGroups();
+    const x = groupBtns.get(g); if (x && x.gs) x.gs.focus();
+    refreshLog();
+  }
   function buildGroups() {
     const box = $('#groups'); box.textContent = ''; groupBtns = new Map();
     const counts = new Map(); let ungrouped = 0;
     for (const c of channels) { if (c.group) counts.set(c.group, (counts.get(c.group) || 0) + 1); else ungrouped++; }
-    const items = [['', 'All channels', channels.length], [FAV, FAV + ' Favorites', favCount()]];
-    for (const [g, n] of counts) items.push([g, g, n]);
-    if (ungrouped && counts.size) items.push([NOGROUP, 'Ungrouped', ungrouped]);
+    // order: All channels, Favorites, starred groups, the other groups, Ungrouped
+    const items = [['', 'All channels', channels.length, false], [FAV, FAV + ' Favorites', favCount(), false]];
+    const names = [...counts.keys()];
+    for (const g of names) if (starred.has(g)) items.push([g, g, counts.get(g), true]);
+    for (const g of names) if (!starred.has(g)) items.push([g, g, counts.get(g), true]);
+    if (ungrouped && counts.size) items.push([NOGROUP, 'Ungrouped', ungrouped, false]);
     const frag = document.createDocumentFragment();
-    for (const [key, label, n] of items) {
+    for (const [key, label, n, canStar] of items) {
+      const row = mk('div', 'grow');
       const b = mk('button', 'grp');
       const s = mk('small', '', 'Total : ' + n);
       b.append(mk('span', '', label), s);
       b.onclick = () => setGroup(key);
-      groupBtns.set(key, { b, s });
-      frag.append(b);
+      row.append(b);
+      let gs = null;
+      if (canStar) {
+        gs = mk('button', 'gstar', starred.has(key) ? '\u2605' : '\u2606');
+        gs.title = starred.has(key) ? 'Un-star group' : 'Star group';
+        gs.onclick = () => toggleStar(key);
+        row.append(gs);
+      }
+      groupBtns.set(key, { b, s, gs });
+      frag.append(row);
     }
     box.append(frag);
     markGroup(); syncRail();
@@ -1017,7 +1046,9 @@ function epgWorkerMain() {
   function render() {
     const q = query.trim().toLowerCase();
     const src = sortMode === 'az' ? sorted : channels; // alphabetical (default) or playlist order
-    view = src.filter(c => groupMatch(c) && matches(c, q));
+    const base = src.filter(groupMatch);               // every channel of the selected group, in order
+    base.forEach((c, i) => { c.dn = i + 1; });         // numbers count inside the group, from 1 (searching does not renumber)
+    view = base.filter(c => matches(c, q));
     const list = $('#list'); list.textContent = ''; nowEls = []; rowBtns = new Map(); selBtn = null;
     const frag = document.createDocumentFragment();
     view.slice(0, limit).forEach(c => {
@@ -1029,16 +1060,16 @@ function epgWorkerMain() {
       }
       const t = mk('div', 'txt');
       const nw = mk('span', 'now', nowText(c));
-      t.append(mk('span', 'nm', c.name), nw); b.append(t, mk('span', 'num', String(c.num)));
+      t.append(mk('span', 'nm', c.name), nw); b.append(t, mk('span', 'num', String(c.dn)));
       nowEls.push({ el: nw, c });
       rowBtns.set(c, b);
       if (c === sel) { b.classList.add('sel'); selBtn = b; }
       b.onclick = () => { if (sel === c) openFull(c); else select(c); }; // first press previews, second goes fullscreen
-      const s = mk('button', 'star', favs.has(c.url) ? '\u2605' : '\u2606'); s.title = 'Favorite';
+      const s = mk('button', 'heart', favs.has(c.url) ? '\u2665' : '\u2661'); s.title = 'Favorite';
       s.onclick = () => {
         favs.has(c.url) ? favs.delete(c.url) : favs.add(c.url);
         kv.set('favs', JSON.stringify([...favs]));
-        s.textContent = favs.has(c.url) ? '\u2605' : '\u2606';
+        s.textContent = favs.has(c.url) ? '\u2665' : '\u2661';
         const f = groupBtns.get(FAV); if (f) f.s.textContent = 'Total : ' + favCount();
       };
       row.append(b, s); frag.append(row);
@@ -1048,10 +1079,10 @@ function epgWorkerMain() {
       more.onclick = () => { const old = limit; limit += 200; render(); const r = $('#list').querySelectorAll('.ch')[old]; if (r) r.focus(); };
       frag.append(more);
     }
-    if (!view.length && channels.length) frag.append(mk('div', 'empty', group === FAV && !query.trim() ? 'No favorites yet. Use the star next to a channel.' : 'No channels match.'));
+    if (!view.length && channels.length) frag.append(mk('div', 'empty', group === FAV && !query.trim() ? 'No favorites yet. Use the heart next to a channel.' : 'No channels match.'));
     list.append(frag);
     $('#gTitle').textContent = group === '' ? 'All channels' : group === FAV ? 'Favorites' : group === NOGROUP ? 'Ungrouped' : group;
-    $('#gCount').textContent = view.length + (view.length !== channels.length ? ' / ' + channels.length : '');
+    $('#gCount').textContent = view.length + (view.length !== base.length ? ' / ' + base.length : '');
     refreshLog();
   }
 
@@ -1191,7 +1222,7 @@ function epgWorkerMain() {
     const im = $('#pLogo');
     im.hidden = !c.logo; if (c.logo) { im.referrerPolicy = 'no-referrer'; im.src = c.logo; } else im.removeAttribute('src');
     im.onerror = () => { im.hidden = true; };
-    $('#pName').textContent = c.name; $('#pGrp').textContent = c.group; $('#pNum').textContent = '\u2116 ' + c.num;
+    $('#pName').textContent = c.name; $('#pGrp').textContent = c.group; $('#pNum').textContent = '\u2116 ' + (c.dn || c.num);
   }
   // Closes the old connection right away, then starts the new one after a short delay
   // (providers often allow a single connection and release the old one a moment later).
