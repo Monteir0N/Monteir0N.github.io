@@ -36,6 +36,11 @@ if (!window.mhub) window.mhub = { ready: Promise.resolve(false), hosted: false, 
 <style>
   :root{color-scheme:dark;--bg:#0d1320;--panel:#161f31;--card:#1d2940;--card2:#26365a;--acc:#e8c93d;--accfg:#1b1600;--accmut:#5a4d0a;--blue:#2d8cf0;--mut:#8d9ab0;--ok:#3ecf72;--warn:#f0b429;--bad:#ff6b6b}
   *{box-sizing:border-box}
+  /* thin scrollbars everywhere */
+  *{scrollbar-width:thin;scrollbar-color:#3a4a6b transparent}
+  ::-webkit-scrollbar{width:6px;height:6px}
+  ::-webkit-scrollbar-thumb{background:#3a4a6b;border-radius:3px}
+  ::-webkit-scrollbar-track{background:transparent}
   [hidden]{display:none!important}
   html,body{height:100%}
   body{margin:0;background:var(--bg);color:#eef2f8;font:15px/1.35 system-ui,sans-serif;padding-top:var(--it,0px);padding-bottom:var(--ib,0px);overflow:hidden}
@@ -397,7 +402,7 @@ function epgWorkerMain() {
 
 (async () => {
   // Bump this on every change so you can verify a new deploy is live (top bar and Log).
-  const VERSION = '2.4.0 \u00b7 2026-12-13';
+  const VERSION = '2.5.0 \u00b7 2026-12-13';
 
   const $ = s => document.querySelector(s);
   $('#ver').textContent = 'v' + VERSION.split(' ')[0];
@@ -970,6 +975,7 @@ function epgWorkerMain() {
       starred = new Set(Array.isArray(sg) ? sg : []);
       channels = chs;
       buildSorted();
+      group = favCount() ? FAV : ''; // start on the Favorites group (All channels if there are no favorites yet)
       st.playlist = 'ok'; info.playlist = channels.length + ' channels loaded';
       buildGroups(); render(); renderTop();
       const first = $('#list .ch'); if (first) first.focus();
