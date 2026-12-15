@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="pt">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Reprodutor VYPN</title>
+  <style>
+    /* Reset básico para evitar margens que descentralizam o player */
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      background-color: #000000;
+      overflow: hidden; /* Evita barras de rolagem ao aplicar zoom */
+    }
+
+    /* Contentor principal que centraliza o reprodutor no ecrã */
+    .player-wrapper {
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      width: 100vw;
+      height: 100vh;
+      position: relative;
+    }
+
+    /* Configuração da tag de vídeo que o VYPN vai intersetar */
+    video {
+      width: 100%;
+      height: 100%;
+      max-width: 100%;
+      max-height: 100%;
+      /* 'contain' mantém a proporção original e deixa o VYPN gerir o zoom nativo */
+      object-fit: contain; 
+      background-color: #000;
+    }
+  </style>
+</head>
+<body>
+
+  <div class="player-wrapper">
+    <video id="vypn-player" controls playsinline autoplay>
+      <source src="https://r.il.cdn-redge.media/livehls/oil/freetv/live/sport_5_gold/live.livx/playlist.m3u8" type="application/x-mpegURL">
+      O seu navegador não suporta a reprodução de vídeo.
+    </video>
+  </div>
+
+</body>
+</html>
