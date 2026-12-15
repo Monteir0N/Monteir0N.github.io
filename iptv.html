@@ -241,6 +241,7 @@ if (!window.mhub) window.mhub = { ready: Promise.resolve(false), hosted: false, 
         <h3>Playlists</h3>
         <div id="plist"></div>
         <button id="addPl">+ Add playlist</button>
+        <button id="addFree">Add FREE IPTV List from IPTV.ORG</button>
         <button id="epgRefresh">Refresh guide now</button>
         <h3>Preview</h3>
         <button id="pengBtn">Preview player</button>
@@ -402,7 +403,7 @@ function epgWorkerMain() {
 
 (async () => {
   // Bump this on every change so you can verify a new deploy is live (top bar and Log).
-  const VERSION = '2.6.0 \u00b7 2026-12-13';
+  const VERSION = '2.7.0 \u00b7 2026-12-14';
 
   const $ = s => document.querySelector(s);
   $('#ver').textContent = 'v' + VERSION.split(' ')[0];
@@ -500,6 +501,7 @@ function epgWorkerMain() {
   let pTimer = null, pTry = 0;    // preview start delay and retry counter
   let pSid = null, pMeta = null, pLast = '', placeRaf = 0; // native preview session, its video size, last zoom sent
   const VLC_UA = 'VLC/3.0.20 LibVLC/3.0.20';
+  const FREE_URL = 'https://iptv-org.github.io/iptv/index.country.m3u'; // free public list from IPTV.ORG
   let playlistEpg = '';           // url-tvg from the playlist header
   let epg = new Map();            // xmltv channel id -> [{start,end,title,desc}]
   let epgNames = new Map();       // normalized name -> xmltv channel id
@@ -918,6 +920,15 @@ function epgWorkerMain() {
     load();
   }
   $('#addPl').onclick = () => showEdit(null);
+  // One tap adds the free public IPTV.ORG list (grouped by country). If it is already in the list, it is just opened.
+  $('#addFree').onclick = async () => {
+    const have = lists.find(p => p.url === FREE_URL);
+    if (have) { openList(have.id); return; }
+    const np = { id: newId(), name: 'IPTV-ORG (Free)', url: FREE_URL, epg: '', referer: '', ua: '' };
+    lists.push(np);
+    await saveLists();
+    openList(np.id);
+  };
   $('#eCancel').onclick = () => { if (lists.length) showManager(); };
   $('#eSave').onclick = async () => {
     const err = m => { $('#eErr').textContent = m; };
