@@ -349,7 +349,10 @@ if (!window.mhub) window.mhub = { ready: Promise.resolve(false), hosted: false, 
    only programmes of channels that match are kept, so the result stays small. */
 async function parseXmltv(buf, lo, hi, want, slow) {
   const tick = () => new Promise(r => setTimeout(r, 0));
-  const norm = s => (s || '').toLowerCase().replace(/\b(hd|fhd|uhd|sd|4k)\b/g, '').replace(/[^a-z0-9]/g, '');
+  /* Channel-name key used to match playlist channels to guide channels (must be identical in both copies):
+     lower-case; keep "(2)"-style numbers; drop other (...) and [...] tags; drop a leading country tag such as
+     "PT:", "PT |", "UK - "; drop quality words (hd, fhd, uhd, sd, 4k, hevc, 720p...); keep only letters and digits. */
+  const norm = s => (s || '').toLowerCase().replace(/\((\d+)\)/g, ' $1 ').replace(/\([^)]*\)|\[[^\]]*\]/g, ' ').replace(/^\s*(?:pt|es|fr|uk|gb|us|de|it|br|nl|be|ch|at|pl|ro|tr|ru|ar|mx|ca|au|in|pk|ae|sa|eg|ma|dz|tn|ie|se|no|dk|fi|gr|cz|sk|hu|bg|rs|hr|si|ua|il|ir|iq|jp|kr|cn|hk|tw|th|vn|id|my|ph|sg|za|ng|ke|ao|mz|cv|pe|cl|co|ve|uy|py|bo|ec|cu|do|pr|latam|ww)\s*(?::|\||-|\u2013)\s*/, '').replace(/\b(hd|fhd|uhd|sd|4k|hevc|\d{3,4}p)\b/g, '').replace(/[^a-z0-9]/g, '');
   let u8 = new Uint8Array(buf);
   if (u8[0] === 0x1f && u8[1] === 0x8b) {
     if (typeof DecompressionStream === 'undefined') throw new Error('gzip EPG not supported here, use an uncompressed .xml');
@@ -454,7 +457,7 @@ function epgWorkerMain() {
 
 (async () => {
   // Bump this on every change so you can verify a new deploy is live (top bar and Log).
-  const VERSION = '2.10.1 \u00b7 2026-12-15'; // 2.10.1: native preview uses the same headers as fullscreen; 2.10.0: manual Player toggle in the rail, remembered per playlist; Manage playlists button on top; 2.9.0: route order native, hybrid, proxy; 1 s before each attempt; remembered per playlist; 2.8.0: automatic engine (hls.js then native) shared by preview and fullscreen; 2.7.9: fullscreen waits 1.3 s after a running preview; 2.7.8: hybrid preview route (playlist via bridge, segments via proxy); 2.7.7: Log lists every preview attempt; 2.7.6: preview tries proxy, proxy+VLC UA, then bridge; 2.7.5: Log shows what the bridge returned for a segment; 2.7.4: preview retry uses mhub.fetch bridge route; 2.7.3: preview defaults to hls.js; 2.7.2: zoom re-send; 2.7.1: comments only
+  const VERSION = '2.11.0 \u00b7 2026-12-15'; // 2.11.0: EPG matching also uses tvg-name and ignores country tags/quality words; 2.10.1: native preview uses the same headers as fullscreen; 2.10.0: manual Player toggle in the rail, remembered per playlist; Manage playlists button on top; 2.9.0: route order native, hybrid, proxy; 1 s before each attempt; remembered per playlist; 2.8.0: automatic engine (hls.js then native) shared by preview and fullscreen; 2.7.9: fullscreen waits 1.3 s after a running preview; 2.7.8: hybrid preview route (playlist via bridge, segments via proxy); 2.7.7: Log lists every preview attempt; 2.7.6: preview tries proxy, proxy+VLC UA, then bridge; 2.7.5: Log shows what the bridge returned for a segment; 2.7.4: preview retry uses mhub.fetch bridge route; 2.7.3: preview defaults to hls.js; 2.7.2: zoom re-send; 2.7.1: comments only
 
   const $ = s => document.querySelector(s);
   $('#ver').textContent = 'v' + VERSION.split(' ')[0];
@@ -575,7 +578,10 @@ function epgWorkerMain() {
 
   // ---------- Small helpers ----------
   const fmt = t => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  const norm = s => (s || '').toLowerCase().replace(/\b(hd|fhd|uhd|sd|4k)\b/g, '').replace(/[^a-z0-9]/g, '');
+  /* Channel-name key used to match playlist channels to guide channels (must be identical in both copies):
+     lower-case; keep "(2)"-style numbers; drop other (...) and [...] tags; drop a leading country tag such as
+     "PT:", "PT |", "UK - "; drop quality words (hd, fhd, uhd, sd, 4k, hevc, 720p...); keep only letters and digits. */
+  const norm = s => (s || '').toLowerCase().replace(/\((\d+)\)/g, ' $1 ').replace(/\([^)]*\)|\[[^\]]*\]/g, ' ').replace(/^\s*(?:pt|es|fr|uk|gb|us|de|it|br|nl|be|ch|at|pl|ro|tr|ru|ar|mx|ca|au|in|pk|ae|sa|eg|ma|dz|tn|ie|se|no|dk|fi|gr|cz|sk|hu|bg|rs|hr|si|ua|il|ir|iq|jp|kr|cn|hk|tw|th|vn|id|my|ph|sg|za|ng|ke|ao|mz|cv|pe|cl|co|ve|uy|py|bo|ec|cu|do|pr|latam|ww)\s*(?::|\||-|\u2013)\s*/, '').replace(/\b(hd|fhd|uhd|sd|4k|hevc|\d{3,4}p)\b/g, '').replace(/[^a-z0-9]/g, '');
   const secs = ms => (ms / 1000).toFixed(1) + 's';
   const ago = ms => ms < 90e3 ? 'just now' : ms < 3600e3 ? Math.round(ms / 60000) + ' min' : (ms / 3600e3).toFixed(1) + ' h';
   const hash = s => { let h = 5381; for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0; return h; };
@@ -737,7 +743,8 @@ function epgWorkerMain() {
     let matched = 0;
     for (const c of channels) {
       let id = c.tvgId ? epgIds.get(c.tvgId.toLowerCase()) : null;
-      if (!id) id = epgNames.get(norm(c.name));
+      if (!id) id = epgNames.get(norm(c.name));                              // 2) cleaned channel name
+      if (!id && c.tvgName) id = epgNames.get(norm(c.tvgName));              // 3) tvg-name attribute, cleaned
       c.epgId = id && epg.has(id) ? id : null;
       if (c.epgId) matched++;
     }
@@ -773,7 +780,7 @@ function epgWorkerMain() {
     const pid = activeId, ck = 'epg:' + pid; // each playlist keeps its own saved guide
     const want = {
       ids: [...new Set(channels.map(c => c.tvgId.toLowerCase()).filter(Boolean))],
-      names: [...new Set(channels.map(c => norm(c.name)).filter(Boolean))]
+      names: [...new Set(channels.flatMap(c => [norm(c.name), c.tvgName ? norm(c.tvgName) : '']).filter(Boolean))]
     };
     const sig = want.ids.length + ':' + want.names.length + ':' + hash(want.ids.join('|') + '#' + want.names.join('|'));
 
@@ -927,7 +934,7 @@ function epgWorkerMain() {
         const name = (q >= 0 ? l.slice(q + 2) : l.slice(l.indexOf(',') + 1)).trim();
         c = {
           name: name || a['tvg-name'] || 'Channel', group: a['group-title'] || '',
-          logo: a['tvg-logo'] || '', tvgId: a['tvg-id'] || '', headers: {}
+          logo: a['tvg-logo'] || '', tvgId: a['tvg-id'] || '', tvgName: a['tvg-name'] || '', headers: {}
         };
       } else if (c && l.startsWith('#EXTVLCOPT:')) {
         const i = l.indexOf('='); const k = l.slice(11, i), v = l.slice(i + 1);
