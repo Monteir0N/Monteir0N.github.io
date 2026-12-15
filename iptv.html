@@ -453,7 +453,7 @@ function epgWorkerMain() {
 
 (async () => {
   // Bump this on every change so you can verify a new deploy is live (top bar and Log).
-  const VERSION = '2.7.3 \u00b7 2026-12-15'; // 2.7.3: preview defaults to hls.js; 2.7.2: zoom re-send; 2.7.1: comments only
+  const VERSION = '2.7.4 \u00b7 2026-12-15'; // 2.7.4: preview retry uses mhub.fetch bridge route; 2.7.3: preview defaults to hls.js; 2.7.2: zoom re-send; 2.7.1: comments only
 
   const $ = s => document.querySelector(s);
   $('#ver').textContent = 'v' + VERSION.split(' ')[0];
@@ -1198,11 +1198,36 @@ function epgWorkerMain() {
       if (stream && hosted) { try { mhub.closeStream(stream.url); } catch (e) {} }
       stream = null;
     }
-    function attach(s, c, my) {
-      route = (s.proxied ? 'host proxy' : 'direct') + (s.base ? ', base form' : s.proxied ? ', path form' : '');
+    // Route "bridge": hls.js loads the playlist and every segment with mhub.fetch (native side, no CORS,
+    // headers such as User-Agent/Referer allowed) instead of the host stream proxy. Used by the preview's
+    // retry when the proxy route is refused (HTTP 403) although the native player can play the stream.
+    function bridgeLoader(headers) {
+      return class {
+        constructor() { this.stats = { aborted: false, loaded: 0, retry: 0, total: 0, chunkCount: 0, bwEstimate: 0,
+          loading: { start: 0, first: 0, end: 0 }, parsing: { start: 0, end: 0 }, buffering: { start: 0, first: 0, end: 0 } }; this.dead = false; }
+        load(ctx, conf, cb) {
+          const st = this.stats; st.loading.start = performance.now();
+          mhub.fetch(ctx.url, { headers }).then(async r => {
+            if (this.dead) return;
+            if (!r.ok) { cb.onError({ code: r.status, text: 'HTTP ' + r.status }, ctx, r, st); return; }
+            const data = ctx.responseType === 'arraybuffer' ? await r.arrayBuffer() : await r.text();
+            if (this.dead) return;
+            st.loading.first = st.loading.end = performance.now();
+            st.loaded = st.total = data.byteLength || data.length || 0;
+            cb.onSuccess({ url: r.url || ctx.url, data }, st, ctx, r);
+          }).catch(e => { if (!this.dead) cb.onError({ code: 0, text: String((e && e.message) || e) }, ctx, null, st); });
+        }
+        abort() { this.dead = true; this.stats.aborted = true; }
+        destroy() { this.dead = true; }
+        getCacheAge() { return null; }
+      };
+    }
+    function attach(s, c, my, headers) {
+      route = s.bridge ? 'bridge (mhub.fetch)' : (s.proxied ? 'host proxy' : 'direct') + (s.base ? ', base form' : s.proxied ? ', path form' : '');
       const isFile = /\.(mp4|mkv|webm|mp3|aac|ogg)(\?|$)/i.test(c.url);
       if (window.Hls && Hls.isSupported() && !isFile) {
         const conf = {};
+        if (s.bridge) conf.loader = bridgeLoader(headers);
         // Proxied stream: send every request (also root-relative and cross-host ones) through the host proxy.
         if (s.base) conf.xhrSetup = (xhr, url) => {
           if (!url.startsWith(s.base)) xhr.open('GET', s.base + '?u=' + encodeURIComponent(url), true);
@@ -1218,16 +1243,16 @@ function epgWorkerMain() {
         hls.attachMedia(el);
       } else { el.src = s.url; kick(); }
     }
-    async function open(c, headers) {
+    async function open(c, headers, bridge) {
       close();
       const my = token;
       try {
-        const s = hosted
+        const s = bridge && hosted && mhub.fetch ? { url: c.url, bridge: true } : hosted
           ? await mhub.openStream({ url: c.url, headers: Object.keys(headers).length ? headers : undefined, cors: true })
           : { url: c.url };
         if (my !== token) { if (hosted) { try { mhub.closeStream(s.url); } catch (e) {} } return; }
         stream = s;
-        attach(s, c, my);
+        attach(s, c, my, headers);
       } catch (e) { if (my === token) onError(e); }
     }
     el.onplaying = () => { if (onPlaying) onPlaying(); };
@@ -1258,7 +1283,7 @@ function epgWorkerMain() {
       pSid = 'p' + Date.now(); pMeta = null; pLast = '';
       mhub.video.open({ sid: pSid, url: c.url, headers: h, isLive: true, title: c.name, poster: c.logo || undefined, muted: pMuted, volume: 1 });
       placeNative(true);
-    } else pEng.open(c, h);
+    } else pEng.open(c, h, retry); // the retry also switches to the bridge route (mhub.fetch)
   }
   // Moves the host's picture (a surface behind the page) into the preview box: scale it down, then shift it.
   // Maths: the picture fills the screen when unzoomed (pw x ph, keeping aspect ratio).
