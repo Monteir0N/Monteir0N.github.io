@@ -453,7 +453,7 @@ function epgWorkerMain() {
 
 (async () => {
   // Bump this on every change so you can verify a new deploy is live (top bar and Log).
-  const VERSION = '2.7.5 \u00b7 2026-12-15'; // 2.7.5: Log shows what the bridge returned for a segment; 2.7.4: preview retry uses mhub.fetch bridge route; 2.7.3: preview defaults to hls.js; 2.7.2: zoom re-send; 2.7.1: comments only
+  const VERSION = '2.7.6 \u00b7 2026-12-15'; // 2.7.6: preview tries proxy, proxy+VLC UA, then bridge; 2.7.5: Log shows what the bridge returned for a segment; 2.7.4: preview retry uses mhub.fetch bridge route; 2.7.3: preview defaults to hls.js; 2.7.2: zoom re-send; 2.7.1: comments only
 
   const $ = s => document.querySelector(s);
   $('#ver').textContent = 'v' + VERSION.split(' ')[0];
@@ -1198,7 +1198,7 @@ function epgWorkerMain() {
       if (stream && hosted) { try { mhub.closeStream(stream.url); } catch (e) {} }
       stream = null;
     }
-    // Route "bridge": hls.js loads the playlist and every segment with mhub.fetch (native side, no CORS,
+    // Route "bridge" (last resort; it corrupts binary data when the server labels it text/html): hls.js loads the playlist and every segment with mhub.fetch (native side, no CORS,
     // headers such as User-Agent/Referer allowed) instead of the host stream proxy. Used by the preview's
     // retry when the proxy route is refused (HTTP 403) although the native player can play the stream.
     function bridgeLoader(headers) {
@@ -1287,7 +1287,7 @@ function epgWorkerMain() {
       pSid = 'p' + Date.now(); pMeta = null; pLast = '';
       mhub.video.open({ sid: pSid, url: c.url, headers: h, isLive: true, title: c.name, poster: c.logo || undefined, muted: pMuted, volume: 1 });
       placeNative(true);
-    } else pEng.open(c, h, retry); // the retry also switches to the bridge route (mhub.fetch)
+    } else pEng.open(c, h, retry >= 2); // attempt 3 (retry 2) uses the bridge route (mhub.fetch); NOTE: the bridge turns segments served as text/html into text and corrupts them, so it only helps with servers that label .ts files as video
   }
   // Moves the host's picture (a surface behind the page) into the preview box: scale it down, then shift it.
   // Maths: the picture fills the screen when unzoomed (pw x ph, keeping aspect ratio).
@@ -1317,13 +1317,13 @@ function epgWorkerMain() {
   function previewError(e) {
     const c = sel; if (!c) return;
     const msg = explain(e);
-    if (pTry < 1) { // one automatic retry: gives the provider time to release the old connection, and tries a VLC user-agent
+    if (pTry < 2) { // two automatic retries (1: host proxy + VLC user-agent, 2: mhub.fetch bridge): gives the provider time to release the old connection, and tries a VLC user-agent
       pTry++;
       info.err = 'Preview (retrying): ' + msg;
       info.preview = c.name + ' \u00b7 retrying' + (cfg.ua ? '' : ' with VLC user-agent');
       setPMsg('Retrying\u2026');
       pClose(); clearTimeout(pTimer);
-      pTimer = setTimeout(() => { if (sel === c && player.hidden && !vBrowse.hidden) pOpen(c, true); }, 1500);
+      pTimer = setTimeout(() => { if (sel === c && player.hidden && !vBrowse.hidden) pOpen(c, pTry); }, 1500);
       refreshLog(); return;
     }
     info.err = 'Preview: ' + msg;
