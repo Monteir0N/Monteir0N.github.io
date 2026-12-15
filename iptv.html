@@ -453,7 +453,7 @@ function epgWorkerMain() {
 
 (async () => {
   // Bump this on every change so you can verify a new deploy is live (top bar and Log).
-  const VERSION = '2.7.7 \u00b7 2026-12-15'; // 2.7.7: Log lists every preview attempt; 2.7.6: preview tries proxy, proxy+VLC UA, then bridge; 2.7.5: Log shows what the bridge returned for a segment; 2.7.4: preview retry uses mhub.fetch bridge route; 2.7.3: preview defaults to hls.js; 2.7.2: zoom re-send; 2.7.1: comments only
+  const VERSION = '2.7.8 \u00b7 2026-12-15'; // 2.7.8: hybrid preview route (playlist via bridge, segments via proxy); 2.7.7: Log lists every preview attempt; 2.7.6: preview tries proxy, proxy+VLC UA, then bridge; 2.7.5: Log shows what the bridge returned for a segment; 2.7.4: preview retry uses mhub.fetch bridge route; 2.7.3: preview defaults to hls.js; 2.7.2: zoom re-send; 2.7.1: comments only
 
   const $ = s => document.querySelector(s);
   $('#ver').textContent = 'v' + VERSION.split(' ')[0];
@@ -1227,12 +1227,30 @@ function epgWorkerMain() {
         getCacheAge() { return null; }
       };
     }
+    // Route "hybrid": playlists (manifests) come through mhub.fetch (native side, accepted by this provider with
+    // the VLC user-agent), while the video segments are fetched as bytes through the host stream proxy
+    // (binary-safe, unlike the bridge). Needs the proxy's `base` form so every URL can be rewritten.
+    function hybridLoader(headers) {
+      const Bridge = bridgeLoader(headers), Def = Hls.DefaultConfig.loader;
+      return class {
+        constructor(config) { this.b = new Bridge(config); this.d = new Def(config); this.cur = null; }
+        get stats() { return (this.cur || this.d).stats; }
+        load(ctx, conf, cb) {
+          this.cur = (ctx.type === 'manifest' || ctx.type === 'level' || ctx.type === 'audioTrack' || ctx.type === 'subtitleTrack') ? this.b : this.d;
+          this.cur.load(ctx, conf, cb);
+        }
+        abort() { this.b.abort(); this.d.abort(); }
+        destroy() { this.b.destroy(); this.d.destroy(); }
+        getCacheAge() { return null; }
+      };
+    }
     function attach(s, c, my, headers) {
-      route = s.bridge ? 'bridge (mhub.fetch)' : (s.proxied ? 'host proxy' : 'direct') + (s.base ? ', base form' : s.proxied ? ', path form' : '');
+      route = s.bridge ? 'bridge (mhub.fetch)' : s.hybrid ? 'hybrid (playlist via mhub.fetch, segments via host proxy)' : (s.proxied ? 'host proxy' : 'direct') + (s.base ? ', base form' : s.proxied ? ', path form' : '');
       const isFile = /\.(mp4|mkv|webm|mp3|aac|ogg)(\?|$)/i.test(c.url);
       if (window.Hls && Hls.isSupported() && !isFile) {
         const conf = {};
         if (s.bridge) conf.loader = bridgeLoader(headers);
+        else if (s.hybrid) conf.loader = hybridLoader(headers);
         // Proxied stream: send every request (also root-relative and cross-host ones) through the host proxy.
         if (s.base) conf.xhrSetup = (xhr, url) => {
           if (!url.startsWith(s.base)) xhr.open('GET', s.base + '?u=' + encodeURIComponent(url), true);
@@ -1248,14 +1266,15 @@ function epgWorkerMain() {
         hls.attachMedia(el);
       } else { el.src = s.url; kick(); }
     }
-    async function open(c, headers, bridge) {
+    async function open(c, headers, mode) { // mode: undefined (host proxy) | 'hybrid' | 'bridge'
       close();
       const my = token;
       try {
-        const s = bridge && hosted && mhub.fetch ? { url: c.url, bridge: true } : hosted
+        const s = mode === 'bridge' && hosted && mhub.fetch ? { url: c.url, bridge: true } : hosted
           ? await mhub.openStream({ url: c.url, headers: Object.keys(headers).length ? headers : undefined, cors: true })
           : { url: c.url };
         if (my !== token) { if (hosted) { try { mhub.closeStream(s.url); } catch (e) {} } return; }
+        if (mode === 'hybrid' && s.base && mhub.fetch) s.hybrid = true;
         stream = s;
         attach(s, c, my, headers);
       } catch (e) { if (my === token) onError(e); }
@@ -1288,7 +1307,7 @@ function epgWorkerMain() {
       pSid = 'p' + Date.now(); pMeta = null; pLast = '';
       mhub.video.open({ sid: pSid, url: c.url, headers: h, isLive: true, title: c.name, poster: c.logo || undefined, muted: pMuted, volume: 1 });
       placeNative(true);
-    } else pEng.open(c, h, retry >= 2); // attempt 3 (retry 2) uses the bridge route (mhub.fetch); NOTE: the bridge turns segments served as text/html into text and corrupts them, so it only helps with servers that label .ts files as video
+    } else pEng.open(c, h, retry >= 3 ? 'bridge' : retry >= 2 ? 'hybrid' : undefined); // attempt 3 (retry 2) uses the bridge route (mhub.fetch); NOTE: the bridge turns segments served as text/html into text and corrupts them, so it only helps with servers that label .ts files as video
   }
   // Moves the host's picture (a surface behind the page) into the preview box: scale it down, then shift it.
   // Maths: the picture fills the screen when unzoomed (pw x ph, keeping aspect ratio).
@@ -1319,7 +1338,7 @@ function epgWorkerMain() {
     const c = sel; if (!c) return;
     const msg = explain(e);
     info.tries.push((pEng.route() || '?') + (pTry ? ' + VLC UA' : '') + ': ' + msg.slice(0, 90));
-    if (pTry < 2) { // two automatic retries (1: host proxy + VLC user-agent, 2: mhub.fetch bridge): gives the provider time to release the old connection, and tries a VLC user-agent
+    if (pTry < 3) { // three automatic retries (1: host proxy + VLC user-agent, 2: hybrid, 3: mhub.fetch bridge only): gives the provider time to release the old connection, and tries a VLC user-agent
       pTry++;
       info.err = 'Preview (retrying): ' + msg;
       info.preview = c.name + ' \u00b7 retrying' + (cfg.ua ? '' : ' with VLC user-agent');
