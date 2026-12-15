@@ -453,7 +453,7 @@ function epgWorkerMain() {
 
 (async () => {
   // Bump this on every change so you can verify a new deploy is live (top bar and Log).
-  const VERSION = '2.7.2 \u00b7 2026-12-15'; // 2.7.1: comments and handoff notes only, no behaviour change
+  const VERSION = '2.7.2 \u00b7 2026-12-15'; // 2.7.2: re-send preview zoom after first frame; 2.7.1: comments only
 
   const $ = s => document.querySelector(s);
   $('#ver').textContent = 'v' + VERSION.split(' ')[0];
@@ -1273,8 +1273,8 @@ function epgWorkerMain() {
     const key = s.toFixed(4) + ',' + Math.round(x) + ',' + Math.round(y);
     if (!force && key === pLast) return;
     pLast = key;
-    //vsend(pSid, 'zoom', { s, x, y });
-    info.pgeo = 'scale ' + s.toFixed(3) + ', offset ' + Math.round(x) + ',' + Math.round(y) + ' px \u00b7 box ' + Math.round(r.width) + 'x' + Math.round(r.height) + ' at ' + Math.round(r.left) + ',' + Math.round(r.top) + ' \u00b7 video ' + (pMeta && pMeta.width ? pMeta.width + 'x' + pMeta.height : 'size unknown (assuming 16:9)');
+    vsend(pSid, 'zoom', { s, x, y });
+    info.pgeo = 'zoom sent: scale ' + s.toFixed(3) + ', offset ' + Math.round(x) + ',' + Math.round(y) + ' px \u00b7 box ' + Math.round(r.width) + 'x' + Math.round(r.height) + ' at ' + Math.round(r.left) + ',' + Math.round(r.top) + ' \u00b7 video ' + (pMeta && pMeta.width ? pMeta.width + 'x' + pMeta.height : 'size unknown (assuming 16:9)');
     refreshLog();
   }
   // Coalesces many layout events (resize, scroll, load) into one placement per animation frame.
@@ -1307,7 +1307,12 @@ function epgWorkerMain() {
   const pEng = createEngine(pv, previewError, previewPlaying);
   function onNativePreview(d) { // events of the native preview session
     if (d.ev === 'meta') { pMeta = { width: d.width, height: d.height }; schedPlace(true); }
-    else if (d.ev === 'frame') { document.documentElement.classList.add('nprev'); schedPlace(true); previewPlaying(); }
+    else if (d.ev === 'frame') {
+      document.documentElement.classList.add('nprev'); schedPlace(true); previewPlaying();
+      // A new host session starts unzoomed and may apply its own layout just after the first
+      // picture, so send the zoom again a little later (cheap, and harmless if already right).
+      for (const ms of [250, 800, 2000]) setTimeout(() => { if (pSid === d.sid) { pLast = ''; placeNative(true); } }, ms);
+    }
     else if (d.ev === 'playing') previewPlaying();
     else if (d.ev === 'waiting') setPMsg('Loading\u2026');
     else if (d.ev === 'error') previewError(new Error(d.message || 'native player error'));
