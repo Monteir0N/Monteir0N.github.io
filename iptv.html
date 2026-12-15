@@ -5,6 +5,56 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="mhub" content="app dpad">
 <title>My Web IPTV Player</title>
+<!--
+  =====================================================================================
+  HANDOFF NOTES  (read this first)
+  =====================================================================================
+  WHAT: a private IPTV player. ONE static HTML file, no build step, no server code.
+        Host it on any static web host and open it inside the mHub browser (mhub.mx,
+        "vypn"), where the `window.mhub` API is available. It also works in a normal
+        browser with reduced features (no CORS bypass, no native player).
+
+  WHAT IT DOES: loads one of several saved M3U/M3U8 playlists at run time (so changed
+        stream links are picked up on Reload), groups/sorts/searches the channels,
+        optionally loads an XMLTV guide (EPG) per playlist, shows "now / next", and plays
+        streams in a small preview and in fullscreen.
+
+  FILE LAYOUT (top to bottom)
+    1. Startup diagnostics   tiny ES5 script; shows a red box if the main script fails.
+    2. mhub.js + stub        host API; the stub keeps the page alive outside mHub.
+    3. hls.js (CDN)          fallback player when the native player is not available.
+    4. <style>               all CSS. `html.nprev` / `html.native` make parts of the page
+                             transparent so the host's native video (a surface BEHIND the
+                             page) shows through.
+    5. HTML                  top bar, left rail, browse view (groups | channels | preview +
+                             EPG panel), Settings (playlist manager), edit form, Log, fullscreen.
+    6. parseXmltv()          EPG parser (regex based). Self-contained: copied to a Web Worker
+                             with Function.toString(), so it must not reference outside names.
+       epgWorkerMain()       the worker entry point.
+    7. Main async IIFE       state, storage, search, EPG loading, M3U parsing, playlist
+                             manager, groups/channels rendering, preview, fullscreen, keys.
+
+  mHub API USED (all optional-chained or try/caught, because the host differs by device)
+    mhub.ready, mhub.fetch (no CORS), mhub.storage, mhub.openStream / closeStream (host stream
+    proxy), mhub.video.open/send/close + 'mhubupdate' events (native player), mhub.openPlayer,
+    mhub.setBackHandler + 'mhubback', mhub.device (insets), <meta name="mhub" content="app dpad">.
+
+  STORAGE KEYS (mhub.storage, else localStorage)
+    lists (JSON array of {id,name,url,epg,referer,ua}), active, favs (stream URLs),
+    sg:<playlistId> (starred groups), sort ('az'|'pl'), peng ('native'|'web').
+    IndexedDB 'private-iptv' -> store 'kv': parsed guides, key epg:<playlistId>, 6 h fresh.
+
+  KNOWN WEAK SPOTS
+    - Native preview placement uses mhub.video.send(sid,'zoom',{s,x,y}); that signature is
+      unverified against the host docs. If the picture lands wrong, start in placeNative().
+    - A custom (e.g. Vercel) EPG source that returns JSON/HTML, needs login, or times out is
+      reported only as "EPG failed"; the Log shows just the last failing route.
+    - "MediaError 4" = codec/stream the device cannot play, or the provider blocked it.
+
+  RULE: bump VERSION below on every edit; it is shown in the top bar and Log so you can
+        tell which deploy is live.
+  =====================================================================================
+-->
 <script>
 /* Startup diagnostics. Plain old JavaScript on purpose, so it runs even where the main script cannot. */
 (function () {
@@ -403,7 +453,7 @@ function epgWorkerMain() {
 
 (async () => {
   // Bump this on every change so you can verify a new deploy is live (top bar and Log).
-  const VERSION = '2.7.0 \u00b7 2026-12-14';
+  const VERSION = '2.7.1 \u00b7 2026-12-15'; // 2.7.1: comments and handoff notes only, no behaviour change
 
   const $ = s => document.querySelector(s);
   $('#ver').textContent = 'v' + VERSION.split(' ')[0];
@@ -538,7 +588,8 @@ function epgWorkerMain() {
     $('#pengBtn').textContent = 'Preview player: ' + (nativePrev() ? 'Native (host)' : canNative() ? 'Web (hls.js)' : 'Web (native not available here)');
     $('#pengBtn').disabled = !canNative();
   }
-  // Sends one command to the host's native video session.
+  // Sends one command to the host's native video session (op e.g. 'zoom', 'pause').
+  // Returns false and records the reason in the Log if the host rejects it.
   function vsend(s, op, args) {
     try { mhub.video.send(s, op, args); return true; }
     catch (e) { info.err = 'video.send ' + op + ': ' + ((e && e.message) || e); refreshLog(); return false; }
@@ -843,6 +894,10 @@ function epgWorkerMain() {
   }
 
   // ---------- M3U parsing ----------
+  // Turns M3U text into the `channels` array. Reads #EXTM3U (url-tvg = the playlist's own EPG),
+  // #EXTINF attributes (tvg-id, tvg-name, tvg-logo, group-title), #EXTVLCOPT lines (referrer, user-agent headers),
+  // and resolves relative stream URLs against `base`. Fills `channels`; per-group numbers (c.dn)
+  // are assigned later in render().
   function parseM3U(text, base) {
     const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
     playlistEpg = '';
@@ -983,6 +1038,8 @@ function epgWorkerMain() {
     updatePreviewInfo(); renderEpgPanel(); updateScope();
   }
   function setListMsg(t) { const l = $('#list'); l.textContent = ''; l.append(mk('div', 'empty', t)); }
+  // Fetches the active playlist (mhub.fetch = no CORS), parses it, builds the groups, then starts
+  // the EPG load in the background. `loadToken` drops results of an older, superseded load.
   async function load() {
     const my = ++loadToken;
     const pid = activeId;
@@ -1201,6 +1258,9 @@ function epgWorkerMain() {
     } else pEng.open(c, h);
   }
   // Moves the host's picture (a surface behind the page) into the preview box: scale it down, then shift it.
+  // Maths: the picture fills the screen when unzoomed (pw x ph, keeping aspect ratio).
+  // s = scale so it fits the box; x,y = offset of the box centre from the screen centre.
+  // `pLast` remembers the last values sent so identical zooms are not repeated.
   function placeNative(force) {
     if (!pSid || vBrowse.hidden || !player.hidden) return;
     const r = $('#pbox').getBoundingClientRect();
@@ -1217,6 +1277,7 @@ function epgWorkerMain() {
     info.pgeo = 'scale ' + s.toFixed(3) + ', offset ' + Math.round(x) + ',' + Math.round(y) + ' px \u00b7 box ' + Math.round(r.width) + 'x' + Math.round(r.height) + ' at ' + Math.round(r.left) + ',' + Math.round(r.top) + ' \u00b7 video ' + (pMeta && pMeta.width ? pMeta.width + 'x' + pMeta.height : 'size unknown (assuming 16:9)');
     refreshLog();
   }
+  // Coalesces many layout events (resize, scroll, load) into one placement per animation frame.
   function schedPlace(force) {
     if (!pSid || placeRaf) return;
     placeRaf = requestAnimationFrame(() => { placeRaf = 0; placeNative(force); });
@@ -1370,7 +1431,8 @@ function epgWorkerMain() {
     start(c);
   }
 
-  // Events from the host: device insets, whether playback is switched off, native player state.
+  // Events from the host (mhub emits 'mhubupdate' with detail.kind = device | lock | video):
+  // device insets, whether playback is switched off, native player state.
   addEventListener('mhubupdate', e => {
     const d = e.detail;
     if (d.kind === 'device') { applyInsets(); schedPlace(true); return; }
@@ -1453,6 +1515,8 @@ function epgWorkerMain() {
   });
 
   // ---------- Go ----------
+  // Startup order: first paint of the chrome, then load() fetches the active playlist; load()
+  // calls loadEpg() when the playlist is ready. Any startup exception shows in the red box.
   updateSortBtn();
   updatePeng();
   renderTop();
