@@ -41,7 +41,7 @@
 
   STORAGE KEYS (mhub.storage, else localStorage)
     lists (JSON array of {id,name,url,epg,referer,ua}), active, favs (stream URLs),
-    sg:<playlistId> (starred groups), sort ('az'|'pl'), (no engine setting any more).
+    sg:<playlistId> (starred groups), route:<playlistId> (last working preview route), sort ('az'|'pl'), (no engine setting any more).
     IndexedDB 'private-iptv' -> store 'kv': parsed guides, key epg:<playlistId>, 6 h fresh.
 
   KNOWN WEAK SPOTS
@@ -293,7 +293,7 @@ if (!window.mhub) window.mhub = { ready: Promise.resolve(false), hosted: false, 
         <button id="addPl">+ Add playlist</button>
         <button id="addFree">Add FREE IPTV List from IPTV.ORG</button>
         <button id="epgRefresh">Refresh guide now</button>
-        <p class="mut">The player is chosen automatically for each channel: the preview tries hls.js (with a VLC user-agent) first and falls back to the host's native player; fullscreen then uses whichever worked.</p>
+        <p class="mut">The player is chosen automatically: the preview tries the native player, then hls.js hybrid, then hls.js via proxy (1 s between attempts). The route that worked is remembered per playlist and tried first next time; fullscreen reuses it.</p>
         <p class="mut">Saved on this device only, never in the uploaded files.</p>
         <p id="verFull" class="mut"></p>
       </section>
@@ -451,7 +451,7 @@ function epgWorkerMain() {
 
 (async () => {
   // Bump this on every change so you can verify a new deploy is live (top bar and Log).
-  const VERSION = '2.8.0 \u00b7 2026-12-15'; // 2.8.0: automatic engine (hls.js then native) shared by preview and fullscreen; 2.7.9: fullscreen waits 1.3 s after a running preview; 2.7.8: hybrid preview route (playlist via bridge, segments via proxy); 2.7.7: Log lists every preview attempt; 2.7.6: preview tries proxy, proxy+VLC UA, then bridge; 2.7.5: Log shows what the bridge returned for a segment; 2.7.4: preview retry uses mhub.fetch bridge route; 2.7.3: preview defaults to hls.js; 2.7.2: zoom re-send; 2.7.1: comments only
+  const VERSION = '2.9.0 \u00b7 2026-12-15'; // 2.9.0: route order native, hybrid, proxy; 1 s before each attempt; remembered per playlist; 2.8.0: automatic engine (hls.js then native) shared by preview and fullscreen; 2.7.9: fullscreen waits 1.3 s after a running preview; 2.7.8: hybrid preview route (playlist via bridge, segments via proxy); 2.7.7: Log lists every preview attempt; 2.7.6: preview tries proxy, proxy+VLC UA, then bridge; 2.7.5: Log shows what the bridge returned for a segment; 2.7.4: preview retry uses mhub.fetch bridge route; 2.7.3: preview defaults to hls.js; 2.7.2: zoom re-send; 2.7.1: comments only
 
   const $ = s => document.querySelector(s);
   $('#ver').textContent = 'v' + VERSION.split(' ')[0];
@@ -537,7 +537,13 @@ function epgWorkerMain() {
   let sortMode = (await kv.get('sort')) === 'pl' ? 'pl' : 'az'; // 'az' = alphabetical, 'pl' = playlist order
   // Preview engine is automatic per channel (see pOpen / previewError): hls.js first, host native player as fallback.
   // winMap remembers, per stream URL, which engine/route actually played in the preview, so fullscreen can reuse it.
-  const winMap = new Map();   // url -> { engine: 'hls' | 'native', mode: undefined | 'hybrid' }
+  // Routes: 'native' = host's native player, 'hybrid' = hls.js (playlist via mhub.fetch, segments via host proxy),
+  // 'proxy' = hls.js entirely through the host proxy. Default order below; the route that last worked for the
+  // active playlist (kv key route:<playlistId>) is moved to the front.
+  const ROUTES = ['native', 'hybrid', 'proxy'];
+  const winMap = new Map();   // stream url -> { route } that played in the preview (fullscreen reuses it)
+  let playlistRoute = '';      // route that last worked for the active playlist
+  let pOrder = ROUTES.slice(), pRoute = 'native';
   let pNativeNow = false, pMode;  // engine used by the current preview attempt
   const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 
@@ -683,7 +689,7 @@ function epgWorkerMain() {
     if (w === 'log') refreshLog();
     // the preview only plays while the channel browser is on screen
     if (w !== 'browse' && was === 'browse') { clearTimeout(pTimer); pClose(); setPMsg(''); }
-    else if (w === 'browse' && was !== 'browse' && sel && player.hidden) startPreview(sel, 400);
+    else if (w === 'browse' && was !== 'browse' && sel && player.hidden) startPreview(sel, 1000);
     updateDepth();
   }
   function back() {
@@ -1035,6 +1041,7 @@ function epgWorkerMain() {
   async function load() {
     const my = ++loadToken;
     const pid = activeId;
+    playlistRoute = (await kv.get('route:' + pid)) || '';
     resetState();
     if (!cfg.url) { st.playlist = 'idle'; renderTop(); if (lists.length) showManager(); else showEdit(null); return; }
     st.playlist = 'loading'; info.playlist = 'Loading playlist\u2026'; renderTop();
@@ -1288,21 +1295,28 @@ function epgWorkerMain() {
   }
   let pOn = false; // true while a preview connection may still be open at the provider
   function pClose() { pEng.close(); pStopNative(); }
-  // Preview attempts, in order: 0 = hls.js through the host proxy, 1 = hls.js hybrid (playlist via mhub.fetch,
-  // segments via proxy), 2 = the host's native player. Every attempt sends the VLC user-agent unless the
-  // playlist sets its own. (hls.js is tried first because only it can scale the picture into the small box.)
+  // Routes that can be used here, remembered one first. Native needs the host's video capability, hybrid needs mhub.fetch.
+  function routeOrder() {
+    const ok = r => r === 'native' ? canNative() : r === 'hybrid' ? !!(hosted && mhub.fetch && mhub.openStream) : true;
+    const o = ROUTES.filter(ok);
+    if (playlistRoute && o.includes(playlistRoute)) o.splice(o.indexOf(playlistRoute), 1), o.unshift(playlistRoute);
+    return o;
+  }
+  // One preview attempt with the n-th route of pOrder. Every attempt sends the VLC user-agent unless the playlist
+  // sets its own. hls.js routes can scale the picture into the box; the native route cannot (picture stays large).
   function pOpen(c, n) {
     pOn = true;
     const h = previewHeaders(c, true);
     pv.muted = pMuted;
     pClose();
-    if (n >= 2 && canNative()) {
+    pRoute = pOrder[Math.min(n, pOrder.length - 1)];
+    if (pRoute === 'native') {
       pNativeNow = true; pMode = undefined;
       pSid = 'p' + Date.now(); pMeta = null; pLast = '';
       mhub.video.open({ sid: pSid, url: c.url, headers: h, isLive: true, title: c.name, poster: c.logo || undefined, muted: pMuted, volume: 1 });
       placeNative(true);
     } else {
-      pNativeNow = false; pMode = n >= 1 ? 'hybrid' : undefined;
+      pNativeNow = false; pMode = pRoute === 'hybrid' ? 'hybrid' : undefined;
       pEng.open(c, h, pMode);
     }
   }
@@ -1334,14 +1348,14 @@ function epgWorkerMain() {
   function previewError(e) {
     const c = sel; if (!c) return;
     const msg = explain(e);
-    info.tries.push((pNativeNow ? 'native player' : (pEng.route() || '?')) + ': ' + msg.slice(0, 90));
-    if (pTry < (canNative() ? 2 : 1)) { // retries: 1 = hybrid hls.js, 2 = native player (see pOpen): gives the provider time to release the old connection, and tries a VLC user-agent
+    info.tries.push(pRoute + (pNativeNow ? '' : ' [' + (pEng.route() || '?') + ']') + ': ' + msg.slice(0, 90));
+    if (pTry < pOrder.length - 1) { // next route in pOrder (see pOpen); the 1 s wait lets the provider release the old connection
       pTry++;
       info.err = 'Preview (retrying): ' + msg;
-      info.preview = c.name + ' \u00b7 retrying (' + (pTry >= 2 ? 'native player' : 'hls.js hybrid route') + ')';
+      info.preview = c.name + ' \u00b7 retrying (' + pOrder[pTry] + ')';
       setPMsg('Retrying\u2026');
       pClose(); clearTimeout(pTimer); // (pOn stays true: the provider may still hold the old connection)
-      pTimer = setTimeout(() => { if (sel === c && player.hidden && !vBrowse.hidden) pOpen(c, pTry); }, 900);
+      pTimer = setTimeout(() => { if (sel === c && player.hidden && !vBrowse.hidden) pOpen(c, pTry); }, 1000);
       refreshLog(); return;
     }
     info.err = 'Preview: ' + msg;
@@ -1351,8 +1365,9 @@ function epgWorkerMain() {
   }
   function previewPlaying() {
     setPMsg('');
-    if (sel) winMap.set(sel.url, { engine: pNativeNow ? 'native' : 'hls', mode: pMode });
-    info.preview = (sel ? sel.name : '') + ' \u00b7 playing' + (nativePrev() ? ' (native)' : '') + (pTry ? ' (after ' + pTry + ' failed attempt' + (pTry > 1 ? 's' : '') + ')' : '') + (nativePrev() ? '' : pMode ? ' (hybrid route)' : '');
+    if (sel) winMap.set(sel.url, { route: pRoute });
+    if (pRoute !== playlistRoute && activeId) { playlistRoute = pRoute; kv.set('route:' + activeId, pRoute); } // remember for next time
+    info.preview = (sel ? sel.name : '') + ' \u00b7 playing' + (nativePrev() ? ' (native)' : '') + (pTry ? ' (after ' + pTry + ' failed attempt' + (pTry > 1 ? 's' : '') + ')' : '') + ' [' + pRoute + ']';
     refreshLog();
   }
   const pEng = createEngine(pv, previewError, previewPlaying);
@@ -1382,14 +1397,14 @@ function epgWorkerMain() {
   // (providers often allow a single connection and release the old one a moment later).
   function startPreview(c, delay) {
     clearTimeout(pTimer);
-    pTry = 0; info.tries = [];
+    pTry = 0; info.tries = []; pOrder = routeOrder();
     pClose();
     setPMsg('Loading\u2026');
     info.preview = c.name + ' (' + hostOf(c.url) + ') \u00b7 loading';
     pTimer = setTimeout(() => {
       if (sel !== c || !player.hidden || vBrowse.hidden) return;
       pOpen(c, false);
-    }, delay == null ? 350 : delay);
+    }, delay == null ? 1000 : delay);
     refreshLog();
   }
   function select(c, noPreview) {
@@ -1439,9 +1454,10 @@ function epgWorkerMain() {
     // Same engine as the preview used: if hls.js played the preview, fullscreen uses hls.js too (same route and
     // VLC user-agent); if only the native player worked (or nothing was previewed), use the native player.
     const w = winMap.get(c.url);
-    if (w && w.engine === 'hls' && !a0.triedNative) {
+    const fr = (w && w.route) || (routeOrder()[0]); // route that played the preview, else the playlist's remembered one
+    if (fr !== 'native' && !a0.triedNative) {
       active.headers = previewHeaders(c, true);
-      fEng.open(c, active.headers, w.mode);
+      fEng.open(c, active.headers, fr === 'hybrid' ? 'hybrid' : undefined);
       return;
     }
     // Native path: the host's native player plays the stream behind the page
@@ -1475,7 +1491,7 @@ function epgWorkerMain() {
     const a = active; if (!a) return;
     info.err = 'Fullscreen: ' + explain(e); info.full = a.c.name + ' \u00b7 error: ' + explain(e); refreshLog();
     // hls.js fullscreen failed: try the native player once (and remember that hls.js is no good for this channel).
-    if (!a.triedNative && !sid && hosted && mhub.capabilities.includes('video')) { winMap.set(a.c.url, { engine: 'native' }); start(a.c, true); return; }
+    if (!a.triedNative && !sid && hosted && mhub.capabilities.includes('video')) { winMap.set(a.c.url, { route: 'native' }); start(a.c, true); return; }
     // Last resort: hand the stream to the host's own player if it has one.
     if (hosted && mhub.capabilities.includes('player') &&
         mhub.openPlayer({ url: a.c.url, headers: a.headers, name: a.c.name, logo: a.c.logo })) {
