@@ -41,7 +41,7 @@
 
   STORAGE KEYS (mhub.storage, else localStorage)
     lists (JSON array of {id,name,url,epg,referer,ua}), active, favs (stream URLs),
-    sg:<playlistId> (starred groups), sort ('az'|'pl'), peng ('native'|'web').
+    sg:<playlistId> (starred groups), sort ('az'|'pl'), peng2 ('native'|'web', default web).
     IndexedDB 'private-iptv' -> store 'kv': parsed guides, key epg:<playlistId>, 6 h fresh.
 
   KNOWN WEAK SPOTS
@@ -453,7 +453,7 @@ function epgWorkerMain() {
 
 (async () => {
   // Bump this on every change so you can verify a new deploy is live (top bar and Log).
-  const VERSION = '2.7.2 \u00b7 2026-12-15'; // 2.7.2: re-send preview zoom after first frame; 2.7.1: comments only
+  const VERSION = '2.7.3 \u00b7 2026-12-15'; // 2.7.3: preview defaults to hls.js; 2.7.2: zoom re-send; 2.7.1: comments only
 
   const $ = s => document.querySelector(s);
   $('#ver').textContent = 'v' + VERSION.split(' ')[0];
@@ -537,7 +537,10 @@ function epgWorkerMain() {
 
   const favs = new Set(parse(await kv.get('favs'), []));
   let sortMode = (await kv.get('sort')) === 'pl' ? 'pl' : 'az'; // 'az' = alphabetical, 'pl' = playlist order
-  let pEngineMode = (await kv.get('peng')) === 'web' ? 'web' : 'native'; // preview player: host's native player or hls.js
+  // Preview player. Default is 'web' (hls.js): the host ignores zoom values below 1, so its native picture
+  // cannot be shrunk into the small preview box (it stays full-screen size). 'native' is kept as an option
+  // (key peng2, so older saved choices do not force it back on).
+  let pEngineMode = (await kv.get('peng2')) === 'native' ? 'native' : 'web';
   const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 
   // ---------- State ----------
@@ -585,7 +588,7 @@ function epgWorkerMain() {
   const canNative = () => !!(hosted && mhub.capabilities && mhub.capabilities.includes('video') && mhub.video);
   const nativePrev = () => canNative() && pEngineMode === 'native';
   function updatePeng() {
-    $('#pengBtn').textContent = 'Preview player: ' + (nativePrev() ? 'Native (host)' : canNative() ? 'Web (hls.js)' : 'Web (native not available here)');
+    $('#pengBtn').textContent = 'Preview player: ' + (nativePrev() ? 'Native (host, picture is not scaled to the box)' : canNative() ? 'Web (hls.js)' : 'Web (native not available here)');
     $('#pengBtn').disabled = !canNative();
   }
   // Sends one command to the host's native video session (op e.g. 'zoom', 'pause').
@@ -1019,7 +1022,7 @@ function epgWorkerMain() {
   };
   $('#pengBtn').onclick = () => {
     pEngineMode = pEngineMode === 'native' ? 'web' : 'native';
-    kv.set('peng', pEngineMode);
+    kv.set('peng2', pEngineMode);
     pClose(); updatePeng(); refreshLog();
   };
 
