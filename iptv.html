@@ -1273,7 +1273,7 @@ function epgWorkerMain() {
     const key = s.toFixed(4) + ',' + Math.round(x) + ',' + Math.round(y);
     if (!force && key === pLast) return;
     pLast = key;
-    vsend(pSid, 'zoom', { s, x, y });
+    //vsend(pSid, 'zoom', { s, x, y });
     info.pgeo = 'scale ' + s.toFixed(3) + ', offset ' + Math.round(x) + ',' + Math.round(y) + ' px \u00b7 box ' + Math.round(r.width) + 'x' + Math.round(r.height) + ' at ' + Math.round(r.left) + ',' + Math.round(r.top) + ' \u00b7 video ' + (pMeta && pMeta.width ? pMeta.width + 'x' + pMeta.height : 'size unknown (assuming 16:9)');
     refreshLog();
   }
