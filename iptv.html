@@ -41,7 +41,7 @@
 
   STORAGE KEYS (mhub.storage, else localStorage)
     lists (JSON array of {id,name,url,epg,referer,ua}), active, favs (stable channel keys: 'id:<tvg-id>' or 'nm:<group>|<name>'; legacy entries are URLs),
-    sg:<playlistId> (starred groups), dead:<playlistId> (failing urls), merge / hidedead ('1'/'0'), pmode:<playlistId> ('native'|'hls'), route:<playlistId> (hls method that worked: proxy|hybrid), sort ('az'|'pl'), (no engine setting any more).
+    sg:<playlistId> (starred groups), dead:<playlistId> (failing urls), sp:<playlistId> (source picked per merged channel), merge / hidedead ('1'/'0'), pmode:<playlistId> ('native'|'hls'), route:<playlistId> (hls method that worked: proxy|hybrid), sort ('az'|'pl'), (no engine setting any more).
     IndexedDB 'private-iptv' -> store 'kv': parsed guides, key epg:<playlistId>, 6 h fresh.
 
   KNOWN WEAK SPOTS
@@ -208,6 +208,20 @@ if (!window.mhub) window.mhub = { ready: Promise.resolve(false), hosted: false, 
   .obar{position:absolute;left:0;right:0;top:0;display:flex;gap:8px;align-items:center;padding:12px;background:linear-gradient(#000c,#0000)}
   .obar b{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   #msg{color:#ffd479;max-width:40%}
+  .obar #title{display:none} /* name and guide now live in the bottom bar */
+  #fbar{position:absolute;left:0;right:0;bottom:0;padding:34px 14px 14px;background:linear-gradient(#0000,#000d 40%);transition:opacity .25s}
+  #fbar.hide{opacity:0;pointer-events:none}
+  #fbar .frow{display:flex;gap:12px;align-items:center}
+  #fNum{font-size:28px;font-weight:700;min-width:54px;text-align:center}
+  #fbar .finfo{flex:1;min-width:0}
+  #fName{font-size:18px} #fSrc{color:var(--mut);font-size:12px;margin-left:10px}
+  #fEpg{font-size:13px;color:#cfd8ea;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:3px}
+  #fbar .fbtns{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+  #fList{max-height:42vh;overflow:auto;background:#0b101bf2;border-radius:10px;margin-bottom:10px;padding:6px;display:grid;gap:2px}
+  #fList button{text-align:left;background:transparent;border:0;padding:8px 10px;border-radius:8px}
+  #fList button.cur{background:var(--acc);color:var(--accfg)}
+  #psrc{display:flex;gap:6px;align-items:center;margin-top:6px;font-size:12px;color:var(--mut)}
+  #psrc #psTxt{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   /* Native host player draws the picture behind the page: page must be transparent. */
   html.native,html.native body,html.native #player{background:transparent!important}
   html.native #video{visibility:hidden}
@@ -303,6 +317,12 @@ if (!window.mhub) window.mhub = { ready: Promise.resolve(false), hosted: false, 
             <div id="pmsg"></div>
             <div id="pinfo" hidden><img id="pLogo" alt=""><div class="pn"><b id="pName"></b><small id="pGrp"></small></div><span id="pNum"></span></div>
           </div>
+          <div id="psrc" hidden>
+            <button id="psPrev" title="Previous source">&#9664;</button>
+            <span id="psTxt"></span>
+            <button id="psNext" title="Next source">&#9654;</button>
+            <button id="psBad" title="This source shows the wrong channel: mark it and move on">&#10005; Wrong channel</button>
+          </div>
           <div id="epgp"></div>
         </aside>
       </section>
@@ -364,6 +384,25 @@ if (!window.mhub) window.mhub = { ready: Promise.resolve(false), hosted: false, 
   <video id="video" autoplay playsinline></video>
   <div class="obar">
     <b id="title"></b><span id="msg"></span>
+  </div>
+  <!-- Navigation bar: appears on mouse move / tap / key press and hides itself after a few seconds -->
+  <div id="fbar" hidden>
+    <div id="fList" hidden></div>
+    <div class="frow">
+      <span id="fNum"></span>
+      <div class="finfo">
+        <div><b id="fName"></b><span id="fSrc"></span></div>
+        <div id="fEpg"></div>
+      </div>
+      <div class="fbtns">
+        <button id="fSrcPrev" title="Previous source (Left arrow)">&#9664; Source</button>
+        <button id="fSrcNext" title="Next source (Right arrow)">Source &#9654;</button>
+        <button id="fWrong" title="This source shows the wrong channel: mark it and move on">&#10005; Wrong</button>
+        <button id="fChPrev" title="Previous channel (Up arrow)">&#9650; Channel</button>
+        <button id="fChNext" title="Next channel (Down arrow)">&#9660; Channel</button>
+        <button id="fListBtn" title="Channels of this group (Enter)">&#9776; List</button>
+      </div>
+    </div>
   </div>
 </section>
 
@@ -483,7 +522,7 @@ function epgWorkerMain() {
 
 (async () => {
   // Bump this on every change so you can verify a new deploy is live (top bar and Log).
-  const VERSION = '2.17.0 \u00b7 2026-12-16'; // 2.17.0: failing-link marks, duplicate sources with failover, settings backup/restore; 2.16.0: favorites by stable key (tvg-id / group+name), route table + per-channel route memory; 2.15.0: search applied by button/Enter with icon, LIVE/Soon button, new placeholder; 2.14.1: always leave fullscreen when the player closes; 2.14.0: double click opens/closes fullscreen, Up/Down zap, no preview/fullscreen buttons, 0.5 s zap pause; 2.13.0: fullscreen reuses the preview's connection; 2.12.0: groups show total/EPG-matched counts; 2.11.0: EPG matching also uses tvg-name and ignores country tags/quality words; 2.10.1: native preview uses the same headers as fullscreen; 2.10.0: manual Player toggle in the rail, remembered per playlist; Manage playlists button on top; 2.9.0: route order native, hybrid, proxy; 1 s before each attempt; remembered per playlist; 2.8.0: automatic engine (hls.js then native) shared by preview and fullscreen; 2.7.9: fullscreen waits 1.3 s after a running preview; 2.7.8: hybrid preview route (playlist via bridge, segments via proxy); 2.7.7: Log lists every preview attempt; 2.7.6: preview tries proxy, proxy+VLC UA, then bridge; 2.7.5: Log shows what the bridge returned for a segment; 2.7.4: preview retry uses mhub.fetch bridge route; 2.7.3: preview defaults to hls.js; 2.7.2: zoom re-send; 2.7.1: comments only
+  const VERSION = '2.18.0 \u00b7 2026-12-16'; // 2.18.0: source switching in preview, fullscreen navigation bar with channel list; 2.17.0: failing-link marks, duplicate sources with failover, settings backup/restore; 2.16.0: favorites by stable key (tvg-id / group+name), route table + per-channel route memory; 2.15.0: search applied by button/Enter with icon, LIVE/Soon button, new placeholder; 2.14.1: always leave fullscreen when the player closes; 2.14.0: double click opens/closes fullscreen, Up/Down zap, no preview/fullscreen buttons, 0.5 s zap pause; 2.13.0: fullscreen reuses the preview's connection; 2.12.0: groups show total/EPG-matched counts; 2.11.0: EPG matching also uses tvg-name and ignores country tags/quality words; 2.10.1: native preview uses the same headers as fullscreen; 2.10.0: manual Player toggle in the rail, remembered per playlist; Manage playlists button on top; 2.9.0: route order native, hybrid, proxy; 1 s before each attempt; remembered per playlist; 2.8.0: automatic engine (hls.js then native) shared by preview and fullscreen; 2.7.9: fullscreen waits 1.3 s after a running preview; 2.7.8: hybrid preview route (playlist via bridge, segments via proxy); 2.7.7: Log lists every preview attempt; 2.7.6: preview tries proxy, proxy+VLC UA, then bridge; 2.7.5: Log shows what the bridge returned for a segment; 2.7.4: preview retry uses mhub.fetch bridge route; 2.7.3: preview defaults to hls.js; 2.7.2: zoom re-send; 2.7.1: comments only
 
   const $ = s => document.querySelector(s);
   $('#ver').textContent = 'v' + VERSION.split(' ')[0];
@@ -630,6 +669,8 @@ function epgWorkerMain() {
   // Duplicates: entries with the same stable key AND the same cleaned name are one channel with several sources
   // (c.srcs = [{url, headers}], c.si = the source in use). The name check stops a wrongly shared tvg-id from
   // merging different channels. Playlist order is kept, failing sources go last.
+  let srcPref = new Map();  // merge key -> stream url the user picked (kv sp:<playlistId>); that source goes first
+  const saveSrcPref = () => { while (srcPref.size > 3000) srcPref.delete(srcPref.keys().next().value); if (activeId) kv.set('sp:' + activeId, JSON.stringify(Object.fromEntries(srcPref))); };
   let mergeDup = (await kv.get('merge')) !== '0';     // default on
   let hideDead = (await kv.get('hidedead')) === '1';  // default off
   function applySource(c, i) { c.si = i; c.url = c.srcs[i].url; c.headers = c.srcs[i].headers; }
@@ -638,11 +679,13 @@ function epgWorkerMain() {
     for (const c of list) {
       c.srcs = [{ url: c.url0, headers: c.headers0 }]; c.si = 0; c.url = c.url0; c.headers = c.headers0; c._tried = null;
       const k = favKey(c) + '#' + norm(c.name), p = by.get(k);
-      if (!p) { by.set(k, c); out.push(c); }
+      if (!p) { c._mk = k; by.set(k, c); out.push(c); }
       else if (!p.srcs.some(x => x.url === c.url0)) p.srcs.push({ url: c.url0, headers: c.headers0 });
     }
     for (const c of out) if (c.srcs.length > 1) {
       c.srcs = c.srcs.filter(x => deadN(x.url) < DEAD_AFTER).concat(c.srcs.filter(x => deadN(x.url) >= DEAD_AFTER));
+      const pu = srcPref.get(c._mk), i = pu ? c.srcs.findIndex(x => x.url === pu) : -1; // the source the user chose comes first
+      if (i > 0) c.srcs.unshift(c.srcs.splice(i, 1)[0]);
       applySource(c, 0);
     }
     return out;
@@ -656,6 +699,27 @@ function epgWorkerMain() {
     if (n < 0) { c._tried = null; return false; }
     applySource(c, n); return true;
   }
+  // Manual source choice (preview arrows / fullscreen bar). The pick is remembered per channel (sp:<playlistId>).
+  function cycleSource(c, d) {
+    const n = c.srcs ? c.srcs.length : 0; if (n < 2) return false;
+    applySource(c, (c.si + d + n) % n);
+    c._manual = true; c._tried = null;
+    srcPref.set(c._mk, c.url); saveSrcPref();
+    markRow(c); return true;
+  }
+  // "This source shows the wrong channel": count it as failing for good (so it sorts last from now on) and forget it as a pick.
+  function markWrong(c) {
+    deadMap.delete(c.url); deadMap.set(c.url, { n: DEAD_AFTER, t: Date.now() }); saveDead();
+    if (srcPref.get(c._mk) === c.url) { srcPref.delete(c._mk); saveSrcPref(); }
+    markRow(c);
+  }
+  // Preview: the small "Source 2/3" row under the picture
+  function updatePsrc() {
+    const c = sel, box = $('#psrc'); if (!box) return;
+    box.hidden = !(c && c.srcs && c.srcs.length > 1);
+    if (box.hidden) return;
+    $('#psTxt').textContent = 'Source ' + (c.si + 1) + '/' + c.srcs.length + ' \u00b7 ' + hostOf(c.url) + (deadN(c.url) >= DEAD_AFTER ? ' \u00b7 \u26a0 failing' : '');
+  }
   // Small markers shown under the channel name: number of sources, backup in use, failing.
   function chTags(c) {
     const t = [];
@@ -664,6 +728,7 @@ function epgWorkerMain() {
     return t.join(' \u00b7 ');
   }
   function markRow(c) { // refresh the dimming and markers of one visible row
+    if (c === sel) updatePsrc();
     const b = rowBtns.get(c); if (!b) return;
     b.parentElement.classList.toggle('dead', isDead(c));
     let x = b.querySelector('.tagx'); const tx = chTags(c);
@@ -1138,11 +1203,11 @@ function epgWorkerMain() {
   updateToggles();
 
   // ---- Backup / restore (settings only; the guide cache is downloaded again) ----
-  const BK_KEY = /^(lists|active|favs|sort|merge|hidedead|(?:sg|pmode|route|rt):[A-Za-z0-9_-]{1,64})$/; // keys an import may write
+  const BK_KEY = /^(lists|active|favs|sort|merge|hidedead|(?:sg|pmode|route|rt|sp):[A-Za-z0-9_-]{1,64})$/; // keys an import may write
   const bkMsg = t => { $('#bkMsg').textContent = t; };
   async function bkCollect() {
     const keys = ['lists', 'active', 'favs', 'sort', 'merge', 'hidedead'];
-    for (const l of lists) for (const pre of ['sg', 'pmode', 'route', 'rt']) keys.push(pre + ':' + l.id);
+    for (const l of lists) for (const pre of ['sg', 'pmode', 'route', 'rt', 'sp']) keys.push(pre + ':' + l.id);
     const data = {};
     for (const k of keys) { const v = await kv.get(k); if (typeof v === 'string' && v) data[k] = v; }
     return { app: 'my-web-iptv-player', format: 1, version: VERSION.split(' ')[0], exported: new Date().toISOString(), data };
@@ -1270,6 +1335,7 @@ function epgWorkerMain() {
       starred = new Set(Array.isArray(sg) ? sg : []);
       chs.forEach(c => { c.url0 = c.url; c.headers0 = c.headers; }); // original source of every entry (merging changes c.url)
       deadMap = new Map(Object.entries(parse(await kv.get('dead:' + pid), {}) || {}));
+      srcPref = new Map(Object.entries(parse(await kv.get('sp:' + pid), {}) || {}));
       if (my !== loadToken) return;
       allCh = chs;
       channels = mergeDup ? mergeChannels(allCh) : allCh;
@@ -1626,7 +1692,7 @@ function epgWorkerMain() {
     if (sel) {
       winMap.set(sel.url, { route: pRoute });
       markOk(sel.url); sel._tried = null;
-      if (sel.si) { sel.srcs.unshift(sel.srcs.splice(sel.si, 1)[0]); sel.si = 0; } // the backup that worked becomes the first source
+      if (sel.si && !sel._manual) { sel.srcs.unshift(sel.srcs.splice(sel.si, 1)[0]); sel.si = 0; } // the backup that worked becomes the first source (not after a manual pick)
       markRow(sel);
     }
     if (ROUTES[pRoute].hls && sel) { // remember the hls.js route that worked: for this channel and as the playlist's default
@@ -1677,11 +1743,11 @@ function epgWorkerMain() {
     if (selBtn) selBtn.classList.remove('sel');
     sel = c; selBtn = rowBtns.get(c) || null;
     if (selBtn) selBtn.classList.add('sel');
-    updatePreviewInfo(); renderEpgPanel();
+    updatePreviewInfo(); updatePsrc(); renderEpgPanel();
     if (!noPreview) startPreview(c);
   }
   $('#pbox').ondblclick = () => { if (sel) openFull(sel); };   // double click the preview = fullscreen
-  player.ondblclick = () => closePlayer();                      // double click the fullscreen picture = back to the preview
+  player.ondblclick = e => { if (e.target.closest && e.target.closest('#fbar')) return; closePlayer(); }; // double click the fullscreen picture = back to the preview
   // keep the native picture glued to the preview box when the layout changes
   if (window.ResizeObserver) new ResizeObserver(() => schedPlace()).observe($('#pbox'));
   addEventListener('resize', () => schedPlace());
@@ -1692,6 +1758,7 @@ function epgWorkerMain() {
   function updateTitle(c) {
     const p = nowOf(c);
     $('#title').textContent = c.name + (p ? ' \u2014 ' + p.title + ' (' + fmt(p.start) + '\u2013' + fmt(p.end) + ')' : '');
+    updateBar(c);
   }
   const fEng = createEngine(video,
     e => fail(e),
@@ -1784,6 +1851,7 @@ function epgWorkerMain() {
     const same = sel === c && pPlaying && (pNativeNow ? !!pSid : ROUTES[pRoute].hls);
     if (sel !== c) select(c, true);
     cur = view.indexOf(c);
+    showBar(); toggleList(false);
     if (same) { adoptPreview(c); return; }
     clearTimeout(pTimer); const wasOn = pOn; pOn = false; pClose(); setPMsg(''); info.preview = 'stopped (fullscreen open)'; // providers often allow one connection
     player.hidden = false;
@@ -1822,20 +1890,83 @@ function epgWorkerMain() {
     else if (noResume !== true && sel && viewName === 'browse') startPreview(sel, 1500); // the preview picks up again once the provider has released the stream
     refreshLog();
   }
-  // Previous / next channel in the fullscreen view (Up / Down arrows). The current stream is closed at once and the
-  // next one opens ZAP_WAIT ms later; pressing again within that time just moves on (only the last channel connects).
-  function zap(d) {
-    if (!view.length) return;
-    cur = (cur + d + view.length) % view.length;
-    const c = view[cur];
-    select(c, true);
-    updateTitle(c);
+  // Re-open the fullscreen stream for channel c after a change (other channel or other source): the current stream is
+  // closed at once and the new one opens ZAP_WAIT ms later; changing again within that time only connects the last one.
+  function reopenFull(c) {
     const a = adopted; adopted = '';
     if (a === 'hls') { pClose(); document.documentElement.classList.remove('pfull'); } // leave the shared stream
     stopFull();                                                                         // (native: closes the shared session too)
     pOn = false; active = { c, headers: headersFor(c) }; setMsg('Loading\u2026');
     clearTimeout(fTimer); fTimer = setTimeout(() => { if (!player.hidden && view[cur] === c) start(c); }, ZAP_WAIT);
   }
+  function gotoIndex(i) { // jump to the i-th channel of the current list (arrows, bar buttons, channel list)
+    if (!view.length) return;
+    cur = (i + view.length) % view.length;
+    const c = view[cur];
+    select(c, true); updateTitle(c); showBar(); reopenFull(c);
+  }
+  const zap = d => gotoIndex(cur + d); // Up / Down arrows, channel buttons
+  function fSource(d) { // Left / Right arrows, source buttons
+    const c = view[cur]; showBar();
+    if (!c || !cycleSource(c, d)) return;
+    updateTitle(c); reopenFull(c);
+  }
+  function fWrong() {
+    const c = view[cur]; if (!c) return;
+    markWrong(c); if (c.srcs && c.srcs.length > 1) fSource(1); else updateTitle(c);
+  }
+  // ---- Navigation bar (fullscreen) ----
+  const fbar = $('#fbar');
+  let barTimer = null, listOpen = false;
+  function nowNextText(c) {
+    const l = c.epgId && epg.get(c.epgId); if (!l) return '';
+    const t = Date.now(), i = l.findIndex(p => p.end > t); if (i < 0) return '';
+    const p = l[i], isNow = p.start <= t, n = isNow ? l[i + 1] : null;
+    return (isNow ? 'Now ' : 'Next ') + fmt(p.start) + '\u2013' + fmt(p.end) + '  ' + (p.title || '') + (n ? '   \u00b7   Next ' + fmt(n.start) + '  ' + (n.title || '') : '');
+  }
+  function updateBar(c) {
+    if (!c) return;
+    $('#fNum').textContent = c.dn || c.num || '';
+    $('#fName').textContent = c.name;
+    const multi = !!(c.srcs && c.srcs.length > 1);
+    $('#fSrc').textContent = (multi ? 'Source ' + (c.si + 1) + '/' + c.srcs.length + ' \u00b7 ' : '') + hostOf(c.url) + (deadN(c.url) >= DEAD_AFTER ? ' \u00b7 \u26a0 failing' : '');
+    $('#fEpg').textContent = nowNextText(c) || (epg.size ? 'No guide data for this channel' : '');
+    for (const id of ['#fSrcPrev', '#fSrcNext', '#fWrong']) $(id).disabled = !multi;
+    if (listOpen) buildList();
+  }
+  function showBar() { // show the bar and hide it again after a few seconds (not while the channel list is open)
+    fbar.hidden = false; fbar.classList.remove('hide');
+    clearTimeout(barTimer);
+    if (!listOpen) barTimer = setTimeout(() => fbar.classList.add('hide'), 4500);
+  }
+  function buildList() { // channels of the current list (group + search), a window around the current one
+    const box = $('#fList'), lo = Math.max(0, cur - 150), hi = Math.min(view.length, cur + 150);
+    box.textContent = '';
+    for (let i = lo; i < hi; i++) {
+      const c = view[i], b = mk('button', i === cur ? 'cur' : '', (c.dn || c.num) + '  ' + c.name);
+      b.onclick = e => { e.stopPropagation(); toggleList(false); if (i !== cur) gotoIndex(i); };
+      box.append(b);
+    }
+    const here = box.querySelector('.cur'); if (here) here.scrollIntoView({ block: 'center' });
+  }
+  function toggleList(on) {
+    listOpen = on === undefined ? !listOpen : on;
+    $('#fList').hidden = !listOpen;
+    if (listOpen) buildList();
+    showBar();
+  }
+  $('#fSrcPrev').onclick = () => fSource(-1);
+  $('#fSrcNext').onclick = () => fSource(1);
+  $('#fWrong').onclick = fWrong;
+  $('#fChPrev').onclick = () => zap(-1);
+  $('#fChNext').onclick = () => zap(1);
+  $('#fListBtn').onclick = () => toggleList();
+  player.addEventListener('mousemove', showBar);
+  player.addEventListener('pointerdown', showBar);
+  // Preview: choose another source of a merged channel
+  $('#psPrev').onclick = () => { const c = sel; if (c && cycleSource(c, -1)) { updatePsrc(); startPreview(c, ZAP_WAIT); } };
+  $('#psNext').onclick = () => { const c = sel; if (c && cycleSource(c, 1)) { updatePsrc(); startPreview(c, ZAP_WAIT); } };
+  $('#psBad').onclick = () => { const c = sel; if (!c) return; markWrong(c); if (cycleSource(c, 1)) { updatePsrc(); startPreview(c, ZAP_WAIT); } };
 
   // Events from the host (mhub emits 'mhubupdate' with detail.kind = device | lock | video):
   // device insets, whether playback is switched off, native player state.
@@ -1922,7 +2053,12 @@ function epgWorkerMain() {
       [10009, 461].includes(e.keyCode) ||
       (e.key === 'Backspace' && !/INPUT/.test(e.target.tagName));
     if (isBack && depth() > 0) { e.preventDefault(); back(); return; }
-    if (!player.hidden && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) { e.preventDefault(); zap(e.key === 'ArrowUp' ? -1 : 1); return; } // fullscreen: Up/Down = previous/next channel
+    if (!player.hidden) { // fullscreen keys: Up/Down = channel, Left/Right = source, Enter = channel list
+      if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { e.preventDefault(); zap(e.key === 'ArrowUp' ? -1 : 1); return; }
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); fSource(e.key === 'ArrowLeft' ? -1 : 1); return; }
+      if (e.key === 'Enter' && e.target.tagName !== 'BUTTON') { e.preventDefault(); toggleList(); return; }
+      showBar();
+    }
     const dirs = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
     const d = dirs[e.key]; if (!d) return;
     if (e.target.tagName === 'INPUT' && d[1] === 0) return; // keep caret movement
