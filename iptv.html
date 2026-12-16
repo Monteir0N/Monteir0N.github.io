@@ -41,7 +41,7 @@
 
   STORAGE KEYS (mhub.storage, else localStorage)
     lists (JSON array of {id,name,url,epg,referer,ua}), active, favs (stable channel keys: 'id:<tvg-id>' or 'nm:<group>|<name>'; legacy entries are URLs),
-    sg:<playlistId> (starred groups), pmode:<playlistId> ('native'|'hls'), route:<playlistId> (hls method that worked: proxy|hybrid), sort ('az'|'pl'), (no engine setting any more).
+    sg:<playlistId> (starred groups), dead:<playlistId> (failing urls), merge / hidedead ('1'/'0'), pmode:<playlistId> ('native'|'hls'), route:<playlistId> (hls method that worked: proxy|hybrid), sort ('az'|'pl'), (no engine setting any more).
     IndexedDB 'private-iptv' -> store 'kv': parsed guides, key epg:<playlistId>, 6 h fresh.
 
   KNOWN WEAK SPOTS
@@ -144,6 +144,9 @@ if (!window.mhub) window.mhub = { ready: Promise.resolve(false), hosted: false, 
   .grow{display:flex;gap:6px;flex:none}
   .grp{display:flex;flex-direction:column;align-items:flex-start;text-align:left;flex:1;min-width:0}
   .grp span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
+  .row.dead .ch{opacity:.55}
+  .tagx{display:block;font-size:10px;color:var(--mut)}
+  #bkText{width:100%;min-height:110px;margin-top:8px;font:11px/1.35 ui-monospace,Consolas,monospace}
   .grp small{color:var(--mut)}
   .grp small .eg{color:var(--ok);font-weight:600} .grp.on small .eg{color:#0b6b2f} /* channels of the group that have guide data */
   .grp.on{background:var(--acc);color:var(--accfg)} .grp.on small{color:var(--accmut)}
@@ -312,6 +315,16 @@ if (!window.mhub) window.mhub = { ready: Promise.resolve(false), hosted: false, 
         <button id="addPl">+ Add playlist</button>
         <button id="addFree">Add FREE IPTV List from IPTV.ORG</button>
         <button id="epgRefresh">Refresh guide now</button>
+        <h3>Channels</h3>
+        <button id="mergeBtn"></button>
+        <p class="mut">Entries with the same tvg-id (or the same group and name) show as one channel. If a source fails, the next one is tried automatically.</p>
+        <button id="hideDeadBtn"></button> <button id="clearDead">Clear failure marks</button>
+        <p class="mut">A source that fails twice in a row (all routes) is dimmed and marked &#9888;; a success clears the mark.</p>
+        <h3>Backup</h3>
+        <button id="bkExport">Export settings</button> <button id="bkFileBtn">Import from file&hellip;</button> <button id="bkApply" hidden>Import the settings in the box</button>
+        <input id="bkFile" type="file" accept=".json,application/json" hidden>
+        <textarea id="bkText" hidden spellcheck="false" placeholder="Exported settings appear here. To import, choose a file or paste the text here."></textarea>
+        <p id="bkMsg" class="mut">Playlists, favorites, starred groups and player choices. The file contains your playlist URLs, which may include passwords: keep it private.</p>
         <p class="mut">The player (native or hls.js) is chosen with the Player button in the left bar and remembered per playlist.</p>
         <p class="mut">Saved on this device only, never in the uploaded files.</p>
         <p id="verFull" class="mut"></p>
@@ -470,7 +483,7 @@ function epgWorkerMain() {
 
 (async () => {
   // Bump this on every change so you can verify a new deploy is live (top bar and Log).
-  const VERSION = '2.16.0 \u00b7 2026-12-16'; // 2.16.0: favorites by stable key (tvg-id / group+name), route table + per-channel route memory; 2.15.0: search applied by button/Enter with icon, LIVE/Soon button, new placeholder; 2.14.1: always leave fullscreen when the player closes; 2.14.0: double click opens/closes fullscreen, Up/Down zap, no preview/fullscreen buttons, 0.5 s zap pause; 2.13.0: fullscreen reuses the preview's connection; 2.12.0: groups show total/EPG-matched counts; 2.11.0: EPG matching also uses tvg-name and ignores country tags/quality words; 2.10.1: native preview uses the same headers as fullscreen; 2.10.0: manual Player toggle in the rail, remembered per playlist; Manage playlists button on top; 2.9.0: route order native, hybrid, proxy; 1 s before each attempt; remembered per playlist; 2.8.0: automatic engine (hls.js then native) shared by preview and fullscreen; 2.7.9: fullscreen waits 1.3 s after a running preview; 2.7.8: hybrid preview route (playlist via bridge, segments via proxy); 2.7.7: Log lists every preview attempt; 2.7.6: preview tries proxy, proxy+VLC UA, then bridge; 2.7.5: Log shows what the bridge returned for a segment; 2.7.4: preview retry uses mhub.fetch bridge route; 2.7.3: preview defaults to hls.js; 2.7.2: zoom re-send; 2.7.1: comments only
+  const VERSION = '2.17.0 \u00b7 2026-12-16'; // 2.17.0: failing-link marks, duplicate sources with failover, settings backup/restore; 2.16.0: favorites by stable key (tvg-id / group+name), route table + per-channel route memory; 2.15.0: search applied by button/Enter with icon, LIVE/Soon button, new placeholder; 2.14.1: always leave fullscreen when the player closes; 2.14.0: double click opens/closes fullscreen, Up/Down zap, no preview/fullscreen buttons, 0.5 s zap pause; 2.13.0: fullscreen reuses the preview's connection; 2.12.0: groups show total/EPG-matched counts; 2.11.0: EPG matching also uses tvg-name and ignores country tags/quality words; 2.10.1: native preview uses the same headers as fullscreen; 2.10.0: manual Player toggle in the rail, remembered per playlist; Manage playlists button on top; 2.9.0: route order native, hybrid, proxy; 1 s before each attempt; remembered per playlist; 2.8.0: automatic engine (hls.js then native) shared by preview and fullscreen; 2.7.9: fullscreen waits 1.3 s after a running preview; 2.7.8: hybrid preview route (playlist via bridge, segments via proxy); 2.7.7: Log lists every preview attempt; 2.7.6: preview tries proxy, proxy+VLC UA, then bridge; 2.7.5: Log shows what the bridge returned for a segment; 2.7.4: preview retry uses mhub.fetch bridge route; 2.7.3: preview defaults to hls.js; 2.7.2: zoom re-send; 2.7.1: comments only
 
   const $ = s => document.querySelector(s);
   $('#ver').textContent = 'v' + VERSION.split(' ')[0];
@@ -566,7 +579,7 @@ function epgWorkerMain() {
   }
   function migrateFavs() { // old URL-based favorites -> stable keys (only for channels present in this playlist)
     let changed = false;
-    for (const c of channels) if (favs.has(c.url)) { favs.delete(c.url); favs.add(favKey(c)); changed = true; }
+    for (const c of allCh) for (const u of [c.url0 || c.url]) if (favs.has(u)) { favs.delete(u); favs.add(favKey(c)); changed = true; }
     if (changed) kv.set('favs', JSON.stringify([...favs]));
   }
   let sortMode = (await kv.get('sort')) === 'pl' ? 'pl' : 'az'; // 'az' = alphabetical, 'pl' = playlist order
@@ -595,6 +608,69 @@ function epgWorkerMain() {
     while (routeMem.size > 3000) routeMem.delete(routeMem.keys().next().value);
     if (activeId) kv.set('rt:' + activeId, JSON.stringify(Object.fromEntries(routeMem)));
   };
+  // ---- Dead links and duplicate sources ----
+  // deadMap: stream url -> { n: failures in a row, t: last failure }. A failure is counted only when EVERY route
+  // failed for that source; a success clears it. A source with n >= DEAD_AFTER is "failing": the channel is dimmed
+  // (or hidden, setting "Hide failing channels"), and duplicates are tried in order with failing ones last.
+  // Persisted per playlist (kv key dead:<playlistId>); because the key is the URL, marks disappear when links change.
+  const DEAD_AFTER = 2;
+  let deadMap = new Map(), deadTimer = null;
+  const deadN = u => { const d = deadMap.get(u); return d ? d.n : 0; };
+  const srcList = c => c.srcs || [{ url: c.url }];
+  const isDead = c => srcList(c).every(x => deadN(x.url) >= DEAD_AFTER);   // every source of the channel is failing
+  function saveDead() {
+    clearTimeout(deadTimer);
+    deadTimer = setTimeout(() => {
+      while (deadMap.size > 5000) deadMap.delete(deadMap.keys().next().value);
+      if (activeId) kv.set('dead:' + activeId, JSON.stringify(Object.fromEntries(deadMap)));
+    }, 500);
+  }
+  function markFail(url) { const d = deadMap.get(url) || { n: 0, t: 0 }; d.n++; d.t = Date.now(); deadMap.delete(url); deadMap.set(url, d); saveDead(); }
+  function markOk(url) { if (deadMap.delete(url)) saveDead(); }
+  // Duplicates: entries with the same stable key AND the same cleaned name are one channel with several sources
+  // (c.srcs = [{url, headers}], c.si = the source in use). The name check stops a wrongly shared tvg-id from
+  // merging different channels. Playlist order is kept, failing sources go last.
+  let mergeDup = (await kv.get('merge')) !== '0';     // default on
+  let hideDead = (await kv.get('hidedead')) === '1';  // default off
+  function applySource(c, i) { c.si = i; c.url = c.srcs[i].url; c.headers = c.srcs[i].headers; }
+  function mergeChannels(list) {
+    const by = new Map(), out = [];
+    for (const c of list) {
+      c.srcs = [{ url: c.url0, headers: c.headers0 }]; c.si = 0; c.url = c.url0; c.headers = c.headers0; c._tried = null;
+      const k = favKey(c) + '#' + norm(c.name), p = by.get(k);
+      if (!p) { by.set(k, c); out.push(c); }
+      else if (!p.srcs.some(x => x.url === c.url0)) p.srcs.push({ url: c.url0, headers: c.headers0 });
+    }
+    for (const c of out) if (c.srcs.length > 1) {
+      c.srcs = c.srcs.filter(x => deadN(x.url) < DEAD_AFTER).concat(c.srcs.filter(x => deadN(x.url) >= DEAD_AFTER));
+      applySource(c, 0);
+    }
+    return out;
+  }
+  // After the last route failed for the source in use: count the failure and switch to the next untried source.
+  function nextSource(c) {
+    markFail(c.url);
+    if (!c.srcs || c.srcs.length < 2) return false;
+    c._tried = c._tried || new Set(); c._tried.add(c.si);
+    const n = c.srcs.findIndex((x, i) => !c._tried.has(i));
+    if (n < 0) { c._tried = null; return false; }
+    applySource(c, n); return true;
+  }
+  // Small markers shown under the channel name: number of sources, backup in use, failing.
+  function chTags(c) {
+    const t = [];
+    if (c.srcs && c.srcs.length > 1) t.push('\u00d7' + c.srcs.length + (c.si ? ' \u00b7 backup ' + (c.si + 1) : ''));
+    if (isDead(c)) t.push('\u26a0 failing');
+    return t.join(' \u00b7 ');
+  }
+  function markRow(c) { // refresh the dimming and markers of one visible row
+    const b = rowBtns.get(c); if (!b) return;
+    b.parentElement.classList.toggle('dead', isDead(c));
+    let x = b.querySelector('.tagx'); const tx = chTags(c);
+    if (!x && tx) { x = mk('span', 'tagx'); b.querySelector('.txt').append(x); }
+    if (x) { x.textContent = tx; x.hidden = !tx; }
+  }
+  const hid = c => hideDead && isDead(c);
   const winMap = new Map();   // stream url -> { route } that played in the preview (fullscreen reuses it)
   let playerMode = 'native', playlistRoute = '';
   let pOrder = ['native'], pRoute = 'native';
@@ -604,6 +680,7 @@ function epgWorkerMain() {
   // ---------- State ----------
   const st = { playlist: 'idle', epg: 'idle' };                      // drives the status chip
   const info = { playlist: '', epg: '', preview: '', full: '', err: '', pgeo: '', tries: [] }; // current details, shown in the Log (no history)
+  let allCh = [];  // every entry of the playlist; `channels` is this list with duplicates merged (when the setting is on)
   let channels = [], sorted = [], view = [], group = '', query = '', limit = 200, epgMatched = 0, loadToken = 0;
   let starred = new Set();        // starred group names of the active playlist (shown at the top of the groups list)
   let sel = null, selBtn = null, rowBtns = new Map(), nowEls = [];
@@ -700,6 +777,7 @@ function epgWorkerMain() {
     L.push('Stream user-agent: ' + (cfg.ua ? cfg.ua : '(not set)') + ' \u00b7 referer: ' + (cfg.referer ? 'set' : '(not set)'));
     L.push('Preview engine: ' + (nativePrev() ? 'native (host player)' : 'web (hls.js)'));
     L.push('Preview: ' + (info.preview || '-'));
+    L.push('Duplicates: ' + (mergeDup ? (allCh.length - channels.length) + ' sources merged' : 'merging off') + ' \u00b7 Failing sources: ' + [...deadMap.values()].filter(d => d.n >= DEAD_AFTER).length + (hideDead ? ' (hidden)' : ''));
     if (activeId) L.push('Remembered hls.js routes: ' + routeMem.size + ' channels' + (sel && routeMem.get(favKey(sel)) ? ' \u00b7 this channel: ' + routeMem.get(favKey(sel)) : '') + (playlistRoute ? ' \u00b7 playlist default: ' + playlistRoute : ''));
     if (info.tries.length) L.push('Preview attempts (this channel): ' + info.tries.join(' | '));
     L.push(nativePrev() ? 'Preview placement: ' + (info.pgeo || '-') : 'Preview route: ' + (pEng.route() || '-'));
@@ -1039,6 +1117,74 @@ function epgWorkerMain() {
   }
   $('#addPl').onclick = () => showEdit(null);
   // One tap adds the free public IPTV.ORG list (grouped by country). If it is already in the list, it is just opened.
+  // ---- Channel options ----
+  function updateToggles() {
+    $('#mergeBtn').textContent = 'Merge duplicate channels: ' + (mergeDup ? 'On' : 'Off');
+    $('#hideDeadBtn').textContent = 'Hide failing channels: ' + (hideDead ? 'On' : 'Off');
+  }
+  function rebuildChannels() { // after merge / hide settings change: rebuild the lists without reloading the playlist
+    allCh.forEach(c => { c.url = c.url0; c.headers = c.headers0; c.srcs = null; c.si = 0; });
+    channels = mergeDup ? mergeChannels(allCh) : allCh;
+    if (!mergeDup) allCh.forEach(c => { c.srcs = null; });
+    if (sel && !channels.includes(sel)) { sel = null; pClose(); setPMsg(''); renderEpgPanel(); }
+    buildSorted(); limit = 200;
+    info.playlist = channels.length + ' channels loaded' + (channels.length < allCh.length ? ' (' + (allCh.length - channels.length) + ' duplicate sources merged)' : '');
+    buildGroups(); render(); renderTop();
+    if (epg.size) loadEpg(); // guide data is matched per channel object (uses the saved guide, no new download)
+  }
+  $('#mergeBtn').onclick = () => { mergeDup = !mergeDup; kv.set('merge', mergeDup ? '1' : '0'); updateToggles(); rebuildChannels(); };
+  $('#hideDeadBtn').onclick = () => { hideDead = !hideDead; kv.set('hidedead', hideDead ? '1' : '0'); updateToggles(); limit = 200; buildGroups(); render(); };
+  $('#clearDead').onclick = () => { deadMap.clear(); saveDead(); channels.forEach(c => { c._tried = null; }); buildGroups(); render(); $('#clearDead').textContent = 'Cleared'; setTimeout(() => { $('#clearDead').textContent = 'Clear failure marks'; }, 2000); };
+  updateToggles();
+
+  // ---- Backup / restore (settings only; the guide cache is downloaded again) ----
+  const BK_KEY = /^(lists|active|favs|sort|merge|hidedead|(?:sg|pmode|route|rt):[A-Za-z0-9_-]{1,64})$/; // keys an import may write
+  const bkMsg = t => { $('#bkMsg').textContent = t; };
+  async function bkCollect() {
+    const keys = ['lists', 'active', 'favs', 'sort', 'merge', 'hidedead'];
+    for (const l of lists) for (const pre of ['sg', 'pmode', 'route', 'rt']) keys.push(pre + ':' + l.id);
+    const data = {};
+    for (const k of keys) { const v = await kv.get(k); if (typeof v === 'string' && v) data[k] = v; }
+    return { app: 'my-web-iptv-player', format: 1, version: VERSION.split(' ')[0], exported: new Date().toISOString(), data };
+  }
+  $('#bkExport').onclick = async () => {
+    const obj = await bkCollect(), txt = JSON.stringify(obj, null, 1);
+    const box = $('#bkText'); box.hidden = false; box.value = txt; $('#bkApply').hidden = true;
+    let copied = false;
+    try { await navigator.clipboard.writeText(txt); copied = true; } catch (e) {}
+    try { // offer a file as well (some hosts ignore downloads: the text in the box can be saved instead)
+      const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([txt], { type: 'application/json' }));
+      a.download = 'iptv-settings.json'; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    } catch (e) {}
+    bkMsg('Exported ' + Object.keys(obj.data).length + ' items' + (copied ? ', copied to the clipboard' : '') + '. A file iptv-settings.json was offered for download; if nothing downloaded, copy the text below. It contains your playlist URLs: keep it private.');
+  };
+  $('#bkFileBtn').onclick = () => $('#bkFile').click();
+  $('#bkFile').onchange = async e => {
+    const f = e.target.files && e.target.files[0]; e.target.value = ''; if (!f) return;
+    if (f.size > 5e6) { bkMsg('That file is too large to be a settings export.'); return; }
+    $('#bkText').hidden = false; $('#bkText').value = await f.text(); $('#bkApply').hidden = false;
+    bkMsg('File loaded. Press "Import the settings in the box" to apply it.');
+  };
+  $('#bkText').oninput = () => { $('#bkApply').hidden = !$('#bkText').value.trim(); };
+  let bkArmed = null;
+  $('#bkApply').onclick = async () => {
+    let obj;
+    try { obj = JSON.parse($('#bkText').value); } catch (e) { bkMsg('That is not valid settings text (JSON could not be read).'); return; }
+    const d = obj && obj.app === 'my-web-iptv-player' && obj.data && typeof obj.data === 'object' ? obj.data : null;
+    if (!d) { bkMsg('This does not look like an export from this player.'); return; }
+    const items = Object.entries(d).filter(([k, v]) => BK_KEY.test(k) && typeof v === 'string' && v.length < 3e6);
+    let okLists = false; try { okLists = Array.isArray(JSON.parse(d.lists || '[]')); } catch (e) {}
+    if (!items.length || !okLists) { bkMsg('Nothing usable was found in that text.'); return; }
+    if (!bkArmed) { // two presses: this replaces what is saved on this device
+      bkArmed = setTimeout(() => { bkArmed = null; $('#bkApply').textContent = 'Import the settings in the box'; }, 7000);
+      $('#bkApply').textContent = 'Press again to confirm (replaces your current settings)';
+      return;
+    }
+    clearTimeout(bkArmed); bkArmed = null;
+    for (const [k, v] of items) await kv.set(k, v);
+    bkMsg('Imported ' + items.length + ' items. Reloading\u2026'); setTimeout(() => location.reload(), 700);
+  };
+
   $('#addFree').onclick = async () => {
     const have = lists.find(p => p.url === FREE_URL);
     if (have) { openList(have.id); return; }
@@ -1087,7 +1233,7 @@ function epgWorkerMain() {
     if (epgWorker) { epgWorker.terminate(); epgWorker = null; }
     clearTimeout(pTimer); pClose(); setPMsg(''); info.preview = '';
     sel = null; selBtn = null; rowBtns = new Map(); nowEls = [];
-    channels = []; sorted = []; view = []; starred = new Set();
+    channels = []; allCh = []; sorted = []; view = []; starred = new Set();
     epg = new Map(); epgNames = new Map(); epgIds = new Map(); epgMatched = 0; playlistEpg = '';
     st.epg = 'idle'; info.epg = ''; info.playlist = '';
     group = ''; query = ''; $('#q').value = ''; limit = 200; updateFilterBtn();
@@ -1122,17 +1268,21 @@ function epgWorkerMain() {
       const sg = parse(await kv.get('sg:' + pid), []);
       if (my !== loadToken) return;
       starred = new Set(Array.isArray(sg) ? sg : []);
-      channels = chs;
+      chs.forEach(c => { c.url0 = c.url; c.headers0 = c.headers; }); // original source of every entry (merging changes c.url)
+      deadMap = new Map(Object.entries(parse(await kv.get('dead:' + pid), {}) || {}));
+      if (my !== loadToken) return;
+      allCh = chs;
+      channels = mergeDup ? mergeChannels(allCh) : allCh;
       migrateFavs();
       buildSorted();
       group = favCount() ? FAV : ''; // start on the Favorites group (All channels if there are no favorites yet)
-      st.playlist = 'ok'; info.playlist = channels.length + ' channels loaded';
+      st.playlist = 'ok'; info.playlist = channels.length + ' channels loaded' + (channels.length < allCh.length ? ' (' + (allCh.length - channels.length) + ' duplicate sources merged)' : '');
       buildGroups(); render(); renderTop();
       const first = $('#list .ch'); if (first) first.focus();
       loadEpg(); // in the background; uses the saved guide when it is fresh
     } catch (e) {
       if (my !== loadToken) return;
-      channels = []; sorted = [];
+      channels = []; allCh = []; sorted = [];
       st.playlist = 'fail';
       info.playlist = 'Could not load playlist: ' + explain(e); info.err = info.playlist;
       setListMsg(info.playlist);
@@ -1142,7 +1292,7 @@ function epgWorkerMain() {
 
   // ---------- Groups and channel list ----------
   const groupMatch = c => group === '' ? true : group === FAV ? isFav(c) : group === NOGROUP ? !c.group : c.group === group;
-  const favCount = () => { let n = 0; for (const c of channels) if (isFav(c)) n++; return n; };
+  const favCount = () => { let n = 0; for (const c of channels) if (isFav(c) && !hid(c)) n++; return n; };
   function markGroup() { for (const [k, v] of groupBtns) v.b.classList.toggle('on', k === group); }
   function setGroup(g) {
     group = g; limit = 200; markGroup(); syncRail(); render();
@@ -1194,6 +1344,7 @@ function epgWorkerMain() {
     const t = new Map(), e = new Map();
     const add = (k, c) => { t.set(k, (t.get(k) || 0) + 1); if (c.epgId) e.set(k, (e.get(k) || 0) + 1); };
     for (const c of channels) {
+      if (hid(c)) continue;
       add('', c);
       add(c.group || NOGROUP, c);
       if (isFav(c)) add(FAV, c);
@@ -1221,7 +1372,7 @@ function epgWorkerMain() {
   function render() {
     const m = makeMatcher(query);
     const src = sortMode === 'az' ? sorted : channels; // alphabetical (default) or playlist order
-    const base = src.filter(groupMatch);               // every channel of the selected group, in order
+    const base = src.filter(c => groupMatch(c) && !hid(c));               // every channel of the selected group, in order
     base.forEach((c, i) => { c.dn = i + 1; });         // numbers count inside the group, from 1 (searching does not renumber)
     view = base.filter(c => matches(c, m));
     const list = $('#list'); list.textContent = ''; nowEls = []; rowBtns = new Map(); selBtn = null;
@@ -1236,6 +1387,8 @@ function epgWorkerMain() {
       const t = mk('div', 'txt');
       const nw = mk('span', 'now', nowText(c));
       t.append(mk('span', 'nm', c.name), nw); b.append(t, mk('span', 'num', String(c.dn)));
+      if (chTags(c)) t.append(mk('span', 'tagx', chTags(c)));
+      if (isDead(c)) row.classList.add('dead');
       nowEls.push({ el: nw, c });
       rowBtns.set(c, b);
       if (c === sel) { b.classList.add('sel'); selBtn = b; }
@@ -1441,7 +1594,7 @@ function epgWorkerMain() {
   }
   function previewError(e) {
     const c = sel; if (!c) return;
-    if (adopted) { setMsg('Playback failed: ' + explain(e)); info.err = 'Fullscreen (shared): ' + explain(e); refreshLog(); return; }
+    if (adopted) { setMsg('Playback failed: ' + explain(e)); info.err = 'Fullscreen (shared): ' + explain(e); markFail(c.url); markRow(c); refreshLog(); return; }
     const msg = explain(e);
     info.tries.push(pRoute + (pNativeNow ? '' : ' [' + (pEng.route() || '?') + ']') + ': ' + msg.slice(0, 90));
     if (pTry < pOrder.length - 1) { // next route in pOrder (see pOpen); the 1 s wait lets the provider release the old connection
@@ -1453,6 +1606,16 @@ function epgWorkerMain() {
       pTimer = setTimeout(() => { if (sel === c && player.hidden && !vBrowse.hidden) pOpen(c, pTry); }, 1000);
       refreshLog(); return;
     }
+    if (nextSource(c)) { // every route failed for this source: count it and try the next duplicate source
+      markRow(c);
+      info.err = 'Preview: source failed (' + msg + '), trying backup ' + (c.si + 1) + '/' + c.srcs.length;
+      info.preview = c.name + ' \u00b7 trying backup source ' + (c.si + 1) + '/' + c.srcs.length;
+      setPMsg('Source failed, trying backup ' + (c.si + 1) + '/' + c.srcs.length + '\u2026');
+      pTry = 0; pOrder = routeOrder(c); pClose(); clearTimeout(pTimer);
+      pTimer = setTimeout(() => { if (sel === c && player.hidden && !vBrowse.hidden) pOpen(c, 0); }, 1000);
+      refreshLog(); return;
+    }
+    markRow(c);
     info.err = 'Preview: ' + msg;
     info.preview = c.name + ' \u00b7 error: ' + msg;
     setPMsg('Preview failed: ' + msg + (/403/.test(msg) ? ' (403: provider refused. User-agent block or connection limit?)' : '') + ' \u2014 press the channel again for fullscreen.');
@@ -1460,7 +1623,12 @@ function epgWorkerMain() {
   }
   function previewPlaying() {
     setPMsg(''); pPlaying = true;
-    if (sel) winMap.set(sel.url, { route: pRoute });
+    if (sel) {
+      winMap.set(sel.url, { route: pRoute });
+      markOk(sel.url); sel._tried = null;
+      if (sel.si) { sel.srcs.unshift(sel.srcs.splice(sel.si, 1)[0]); sel.si = 0; } // the backup that worked becomes the first source
+      markRow(sel);
+    }
     if (ROUTES[pRoute].hls && sel) { // remember the hls.js route that worked: for this channel and as the playlist's default
       if (routeMem.get(favKey(sel)) !== pRoute) { routeMem.delete(favKey(sel)); routeMem.set(favKey(sel), pRoute); saveRoutes(); }
       if (pRoute !== playlistRoute && activeId) { playlistRoute = pRoute; kv.set('route:' + activeId, pRoute); updatePlayerBtn(); }
@@ -1629,7 +1797,7 @@ function epgWorkerMain() {
   }
   function fail(e) {
     const a = active; if (!a) return;
-    info.err = 'Fullscreen: ' + explain(e); info.full = a.c.name + ' \u00b7 error: ' + explain(e); refreshLog();
+    info.err = 'Fullscreen: ' + explain(e); info.full = a.c.name + ' \u00b7 error: ' + explain(e); markFail(a.c.url); markRow(a.c); refreshLog();
     // hls.js fullscreen failed: try the native player once (and remember that hls.js is no good for this channel).
     // Last resort: hand the stream to the host's own player if it has one.
     if (hosted && mhub.capabilities.includes('player') &&
@@ -1682,7 +1850,7 @@ function epgWorkerMain() {
     else if (d.ev === 'playing') setMsg('');
     else if (d.ev === 'fullscreen' && !d.on && adopted === 'native') closePlayer(); // the host left fullscreen (title bar, shortcut)
     else if (d.ev === 'waiting') setMsg('Loading\u2026');
-    else if (d.ev === 'error') { setMsg('Playback failed: ' + (d.message || 'unknown error')); info.err = 'Native player: ' + (d.message || 'unknown error'); refreshLog(); }
+    else if (d.ev === 'error') { setMsg('Playback failed: ' + (d.message || 'unknown error')); info.err = 'Native player: ' + (d.message || 'unknown error'); if (active) { markFail(active.c.url); markRow(active.c); } refreshLog(); }
   });
 
   // ---------- Controls ----------
