@@ -294,7 +294,6 @@ if (!window.mhub) window.mhub = { ready: Promise.resolve(false), hosted: false, 
             <video id="pv" playsinline autoplay></video>
             <div id="pph">Select a channel to preview</div>
             <div id="pmsg"></div>
-            <div id="pctl"><button id="pmute" title="Mute">&#128266;</button><button id="pfull" title="Fullscreen">&#10530; Fullscreen</button></div>
             <div id="pinfo" hidden><img id="pLogo" alt=""><div class="pn"><b id="pName"></b><small id="pGrp"></small></div><span id="pNum"></span></div>
           </div>
           <div id="epgp"></div>
@@ -348,9 +347,6 @@ if (!window.mhub) window.mhub = { ready: Promise.resolve(false), hosted: false, 
   <video id="video" autoplay playsinline></video>
   <div class="obar">
     <b id="title"></b><span id="msg"></span>
-    <button id="prev">&#9664; Prev</button>
-    <button id="next">Next &#9654;</button>
-    <button id="close">&#10005; Close</button>
   </div>
 </section>
 
@@ -470,7 +466,7 @@ function epgWorkerMain() {
 
 (async () => {
   // Bump this on every change so you can verify a new deploy is live (top bar and Log).
-  const VERSION = '2.13.0 \u00b7 2026-12-16'; // 2.13.0: fullscreen reuses the preview's connection; 2.12.0: groups show total/EPG-matched counts; 2.11.0: EPG matching also uses tvg-name and ignores country tags/quality words; 2.10.1: native preview uses the same headers as fullscreen; 2.10.0: manual Player toggle in the rail, remembered per playlist; Manage playlists button on top; 2.9.0: route order native, hybrid, proxy; 1 s before each attempt; remembered per playlist; 2.8.0: automatic engine (hls.js then native) shared by preview and fullscreen; 2.7.9: fullscreen waits 1.3 s after a running preview; 2.7.8: hybrid preview route (playlist via bridge, segments via proxy); 2.7.7: Log lists every preview attempt; 2.7.6: preview tries proxy, proxy+VLC UA, then bridge; 2.7.5: Log shows what the bridge returned for a segment; 2.7.4: preview retry uses mhub.fetch bridge route; 2.7.3: preview defaults to hls.js; 2.7.2: zoom re-send; 2.7.1: comments only
+  const VERSION = '2.14.0 \u00b7 2026-12-16'; // 2.14.0: double click opens/closes fullscreen, Up/Down zap, no preview/fullscreen buttons, 0.5 s zap pause; 2.13.0: fullscreen reuses the preview's connection; 2.12.0: groups show total/EPG-matched counts; 2.11.0: EPG matching also uses tvg-name and ignores country tags/quality words; 2.10.1: native preview uses the same headers as fullscreen; 2.10.0: manual Player toggle in the rail, remembered per playlist; Manage playlists button on top; 2.9.0: route order native, hybrid, proxy; 1 s before each attempt; remembered per playlist; 2.8.0: automatic engine (hls.js then native) shared by preview and fullscreen; 2.7.9: fullscreen waits 1.3 s after a running preview; 2.7.8: hybrid preview route (playlist via bridge, segments via proxy); 2.7.7: Log lists every preview attempt; 2.7.6: preview tries proxy, proxy+VLC UA, then bridge; 2.7.5: Log shows what the bridge returned for a segment; 2.7.4: preview retry uses mhub.fetch bridge route; 2.7.3: preview defaults to hls.js; 2.7.2: zoom re-send; 2.7.1: comments only
 
   const $ = s => document.querySelector(s);
   $('#ver').textContent = 'v' + VERSION.split(' ')[0];
@@ -1471,14 +1467,8 @@ function epgWorkerMain() {
     updatePreviewInfo(); renderEpgPanel();
     if (!noPreview) startPreview(c);
   }
-  $('#pmute').onclick = e => {
-    e.stopPropagation();
-    pMuted = !pMuted; pv.muted = pMuted;
-    if (pSid) vsend(pSid, 'muted', { m: pMuted });
-    $('#pmute').innerHTML = pMuted ? '&#128263;' : '&#128266;';
-  };
-  $('#pfull').onclick = e => { e.stopPropagation(); if (sel) openFull(sel); };
-  $('#pbox').onclick = e => { if (e.target.closest('button')) return; if (sel) openFull(sel); };
+  $('#pbox').ondblclick = () => { if (sel) openFull(sel); };   // double click the preview = fullscreen
+  player.ondblclick = () => closePlayer();                      // double click the fullscreen picture = back to the preview
   // keep the native picture glued to the preview box when the layout changes
   if (window.ResizeObserver) new ResizeObserver(() => schedPlace()).observe($('#pbox'));
   addEventListener('resize', () => schedPlace());
@@ -1529,6 +1519,7 @@ function epgWorkerMain() {
     fEng.open(c, headers);
   }
   let fTimer = null; // delayed start of the fullscreen player
+  const ZAP_WAIT = 500; // ms between closing one stream and opening the next (raise it if a provider refuses quick reconnects)
   // Fullscreen WITHOUT a second connection: when the preview of this very channel is playing, the same stream is
   // enlarged to the whole screen (hls.js: the preview box is pinned over the window and the browser goes
   // fullscreen; native: the host's picture is un-zoomed and the host window goes fullscreen).
@@ -1540,7 +1531,6 @@ function epgWorkerMain() {
     updateTitle(c); setMsg('');
     if (hosted) mhub.setImmersive(true);
     updateDepth();
-    $('#close').focus();
     const root = document.documentElement;
     if (adopted === 'native') {
       sid = pSid; pSid = null; pLast = '';
@@ -1581,10 +1571,9 @@ function epgWorkerMain() {
     updateTitle(c);
     if (hosted) mhub.setImmersive(true);
     updateDepth();
-    $('#close').focus();
     // If a preview was just running, give the provider a moment to release that connection before the
     // native player connects (otherwise a one-connection provider can refuse the fullscreen stream).
-    if (wasOn) { clearTimeout(fTimer); setMsg('Loading\u2026'); fTimer = setTimeout(() => { if (!player.hidden && cur === view.indexOf(c)) start(c); }, 1300); }
+    if (wasOn) { clearTimeout(fTimer); setMsg('Loading\u2026'); fTimer = setTimeout(() => { if (!player.hidden && cur === view.indexOf(c)) start(c); }, ZAP_WAIT); }
     else start(c);
   }
   function fail(e) {
@@ -1613,20 +1602,19 @@ function epgWorkerMain() {
     else if (noResume !== true && sel && viewName === 'browse') startPreview(sel, 1500); // the preview picks up again once the provider has released the stream
     refreshLog();
   }
+  // Previous / next channel in the fullscreen view (Up / Down arrows). The current stream is closed at once and the
+  // next one opens ZAP_WAIT ms later; pressing again within that time just moves on (only the last channel connects).
   function zap(d) {
     if (!view.length) return;
     cur = (cur + d + view.length) % view.length;
     const c = view[cur];
     select(c, true);
     updateTitle(c);
-    if (adopted) { // leave the shared stream: close it, then open the next channel the normal way after a short pause
-      const a = adopted; adopted = '';
-      if (a === 'hls') { pClose(); document.documentElement.classList.remove('pfull'); }
-      pOn = false; active = null; setMsg('Loading\u2026');
-      clearTimeout(fTimer); fTimer = setTimeout(() => { if (!player.hidden && view[cur] === c) start(c); }, 1300);
-      return;
-    }
-    start(c);
+    const a = adopted; adopted = '';
+    if (a === 'hls') { pClose(); document.documentElement.classList.remove('pfull'); } // leave the shared stream
+    stopFull();                                                                         // (native: closes the shared session too)
+    pOn = false; active = { c, headers: headersFor(c) }; setMsg('Loading\u2026');
+    clearTimeout(fTimer); fTimer = setTimeout(() => { if (!player.hidden && view[cur] === c) start(c); }, ZAP_WAIT);
   }
 
   // Events from the host (mhub emits 'mhubupdate' with detail.kind = device | lock | video):
@@ -1646,9 +1634,6 @@ function epgWorkerMain() {
   });
 
   // ---------- Controls ----------
-  $('#prev').onclick = () => zap(-1);
-  $('#next').onclick = () => zap(1);
-  $('#close').onclick = () => closePlayer();
   $('#rAll').onclick = () => { query = ''; $('#q').value = ''; screen('browse'); setGroup(''); };
   $('#rFav').onclick = () => { screen('browse'); setGroup(FAV); };
   $('#rReload').onclick = load;
@@ -1700,6 +1685,7 @@ function epgWorkerMain() {
       [10009, 461].includes(e.keyCode) ||
       (e.key === 'Backspace' && !/INPUT/.test(e.target.tagName));
     if (isBack && depth() > 0) { e.preventDefault(); back(); return; }
+    if (!player.hidden && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) { e.preventDefault(); zap(e.key === 'ArrowUp' ? -1 : 1); return; } // fullscreen: Up/Down = previous/next channel
     const dirs = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
     const d = dirs[e.key]; if (!d) return;
     if (e.target.tagName === 'INPUT' && d[1] === 0) return; // keep caret movement
